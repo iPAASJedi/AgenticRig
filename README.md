@@ -44,10 +44,10 @@ npm run typecheck && npm test # 36 tests, no API key needed
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
 ```
 
-### Connect Jira (agenticjedi1.atlassian.net)
+### Connect Jira 
 
 1. Create an API token at <https://id.atlassian.com/manage-profile/security/api-tokens>.
-2. In `.env`, set `JIRA_EMAIL` and `JIRA_API_TOKEN`. `JIRA_BASE_URL` defaults to `https://agenticjedi1.atlassian.net`.
+2. In `.env`, set `JIRA_EMAIL` and `JIRA_API_TOKEN`. `JIRA_BASE_URL` defaults to `...`.
 3. Optionally set `jira.projectKey` and the transition names in `agenticrig.config.yaml` to match your workflow.
 4. Check the connection: `npx tsx src/cli.ts doctor --repo /path/to/target/repo`.
 
