@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "./config/load.js";
+import { loadConfig, resolveAsset } from "./config/load.js";
 import { JiraClient } from "./integrations/jira/client.js";
 import { git } from "./util/exec.js";
 
@@ -17,7 +17,7 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
     lc = loadConfig(configPath);
     ok(`config ${configPath}: ${lc.config.stages.length} stages, packs: ${lc.packs.map((p) => p.name).join(", ") || "none"}`);
     for (const st of lc.config.stages) {
-      if (!existsSync(join(lc.root, st.prompt))) fail(`prompt for ${st.id} missing: ${st.prompt}`);
+      if (!existsSync(resolveAsset(lc.root, st.prompt))) fail(`prompt for ${st.id} missing: ${st.prompt}`);
       for (const n of st.sensors) if (!lc.config.sensors[n]) fail(`stage ${st.id} uses unknown sensor "${n}"`);
     }
   } catch (e) {

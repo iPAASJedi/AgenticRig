@@ -36,3 +36,7 @@ test("read-only stage cannot write", () => {
   const d = evaluateToolCall("Write", { file_path: "src/feature/a.ts", content: "" }, { ...policy, stage: "discovery", writeScope: [] });
   assert.equal(d.allow, false);
 });
+test("synthetic SYN- identifiers pass the PHI sensor; other record numbers do not", () => {
+  allow("Write", { file_path: "src/feature/fixture.ts", content: 'export const p = { mrn: "SYN-000123", memberId: "SYN-778899" };' });
+  deny("Write", { file_path: "src/feature/fixture.ts", content: 'export const p = { mrn: "A1234567" };' });
+});

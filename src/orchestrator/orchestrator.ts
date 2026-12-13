@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allProtectedPaths, type LoadedConfig } from "../config/load.js";
+import { allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
 import type { GateId, StageDef, StageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
@@ -105,8 +105,7 @@ export class Orchestrator {
   }
 
   private role(st: StageDef): string {
-    const p = isAbsolute(st.prompt) ? st.prompt : join(this.lc.root, st.prompt);
-    return readFileSync(p, "utf8");
+    return readFileSync(resolveAsset(this.lc.root, st.prompt), "utf8");
   }
 
   private onBudget(level: BudgetLevel, s: RunState): void {
