@@ -1,0 +1,144 @@
+# AgenticRig configuration.
+# Standing rigging (never moves): protectedPaths, tools, writeScope, bashAllow, sensors.
+# Running rigging (trimmed by risk): gates, budgets, stage skips.
+#
+# A target repository can carry its own agenticrig.config.yaml; otherwise this one is used.
+version: 1
+
+project:
+  name: agenticrig-target
+  defaultBranch: main
+  testCommand: npm test
+  # lintCommand: npm run lint
+
+jira:
+  baseUrl: https://agenticjedi1.atlassian.net   # override with JIRA_BASE_URL
+  # projectKey: ARIG
+  postComments: true
+  transitions:
+    start: In Progress
+    review: In Review
+    # escalated: Blocked
+
+github:
+  # Repository the harness opens pull requests on. Override with GITHUB_REPOSITORY=owner/repo.
+  owner: iPAASJedi
+  repo: AgenticRig
+  branchPrefix: agenticrig/
+  draftPullRequests: true
+
+models:
+  default: sonnet
+
+budgets:
+  runUsd: 10
+  maxAttemptsPerStage: 3
+  consumptionTiers: [0.6, 0.75, 0.9]   # advisory, warning, critical; 100% stops the run
+
+risk:
+  default: medium
+  rules:
+    - tier: high
+      whenLabels: [safety-critical, security, payments, phi, regulated]
+    - tier: high
+      whenSummaryMatches: "(auth|encryption|consent|delete user|migration)"
+    - tier: low
+      whenLabels: [docs, chore, low-risk]
+
+# Human gates by risk tier (running rigging).
+gates:
+  low: []
+  medium: [spec]
+  high: [spec, design, release]
+
+# Nobody's agent reads or writes these (standing rigging).
+protectedPaths:
+  - ".env"
+  - ".env.*"
+  - "**/*.pem"
+  - "**/*.key"
+  - "**/id_rsa*"
+  - ".git/**"
+  - ".agenticrig/**"
+  - "agenticrig.config.yaml"
+  - ".claude/settings*.json"
+
+sensors:
+  spec-present:   { type: builtin, name: file-exists, path: "specs/{issue}.md" }
+  design-present: { type: builtin, name: file-exists, path: "docs/agenticrig/{issue}/design.md" }
+  progress:       { type: builtin, name: progress }
+  drift:          { type: builtin, name: drift }
+  secrets:        { type: builtin, name: secrets }
+  pack-patterns:  { type: builtin, name: patterns }
+  tests-red:      { type: command, command: "${project.testCommand}", expect: fail }
+  tests-green:    { type: command, command: "${project.testCommand}", expect: pass }
+  # lint:         { type: command, command: "${project.lintCommand}", expect: pass, optional: true }
+
+stages:
+  - id: intake
+    prompt: prompts/intake.md
+    description: Turn the work item into a spec with Gherkin acceptance criteria, a risk tier and open questions.
+    tools: [Read, Grep, Glob, Write]
+    writeScope: ["specs/{issue}.md"]
+    sensors: [spec-present, secrets, pack-patterns]
+    gate: spec
+    maxTurns: 20
+
+  - id: discovery
+    prompt: prompts/discovery.md
+    description: Read the existing code (including legacy rules) that the change touches and record what must be preserved.
+    tools: [Read, Grep, Glob, Write]
+    writeScope: ["docs/agenticrig/{issue}/discovery.md"]
+    sensors: [secrets]
+    maxTurns: 30
+
+  - id: design
+    prompt: prompts/design.md
+    description: Write the blueprint, decide the file plan and record an ADR when an architectural decision is made.
+    tools: [Read, Grep, Glob, Write]
+    writeScope: ["docs/agenticrig/{issue}/**", "docs/adr/**"]
+    sensors: [design-present, secrets]
+    gate: design
+    maxTurns: 20
+
+  - id: test
+    prompt: prompts/test-author.md
+    description: Write tests for every acceptance criterion. They must fail before the code exists.
+    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    writeScope: ["test/**", "tests/**", "**/*.test.*", "**/*.spec.*", "**/__tests__/**"]
+    bashAllow: ["npm test", "npx vitest", "npx jest", "pytest", "go test", "mvn -q test", "./gradlew test"]
+    sensors: [progress, tests-red, drift, secrets, pack-patterns]
+    maxTurns: 30
+
+  - id: build
+    prompt: prompts/implementer.md
+    description: Implement the change inside the file plan until every sensor is green.
+    tools: [Read, Grep, Glob, Write, Edit, Bash]
+    writeScope: ["{plan}"]
+    bashAllow: ["npm test", "npm run lint", "npm run build", "npx tsc", "npx vitest", "npx jest", "pytest", "go test", "go build", "mvn -q test", "./gradlew test"]
+    sensors: [progress, tests-green, drift, secrets, pack-patterns]
+    maxTurns: 40
+
+  - id: review
+    prompt: prompts/reviewer.md
+    description: Check that every acceptance criterion is covered by a passing test and summarise the change for the pull request.
+    tools: [Read, Grep, Glob, Bash]
+    bashAllow: ["npm test", "pytest", "go test", "mvn -q test", "./gradlew test", "git diff", "git log"]
+    sensors: [tests-green, drift]
+    gate: merge
+    maxTurns: 20
+
+  - id: release
+    prompt: prompts/release.md
+    description: Draft release notes and the change record. Deployment itself stays with CI/CD.
+    tools: [Read, Grep, Glob, Write]
+    writeScope: ["docs/agenticrig/{issue}/release-notes.md"]
+    sensors: [secrets]
+    gate: release
+    skipForTiers: [low]
+    maxTurns: 10
+
+# Plugin packs loaded into every agent session (skills, plus pattern sensors and protected paths).
+packs:
+  - packs/core
+  # - packs/hls   # enable for healthcare work: PHI pattern sensor and handling skill

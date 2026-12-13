@@ -1,0 +1,109 @@
+import { isAbsolute, relative, resolve } from "node:path";
+import picomatch from "picomatch";
+import type { PatternSensor } from "../config/load.js";
+import { formatHits, scanText } from "../sensors/patterns.js";
+
+/** What one stage's agent is allowed to touch. Built by the orchestrator per stage. */
+export interface StagePolicy {
+  stage: string;
+  /** Root of the target repository; nothing outside it may be read or written. */
+  cwd: string;
+  writeScope: string[];
+  bashAllow: string[];
+  protectedPaths: string[];
+  /** Secret sensor plus pack pattern sensors (e.g. PHI). Applied to content before it is written. */
+  contentSensors: PatternSensor[];
+}
+
+export type Decision = { allow: true } | { allow: false; reason: string };
+
+const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const READ_TOOLS = new Set(["Read", "Grep", "Glob", "LS"]);
+
+/** Commands no stage may run, whatever its allow-list says. */
+const ALWAYS_DENIED = [
+  /\bgit\s+(push|remote|config|reset\s+--hard|clean)\b/,
+  /\b(curl|wget|ssh|scp|nc|ncat|telnet|ftp)\b/,
+  /\bsudo\b/,
+  /\brm\s+-[a-z]*r[a-z]*f?\b/,
+  /\bchmod\s+(-R\s+)?777\b/,
+  /\b(printenv|env)\b\s*$/,
+];
+
+function toRepoRelative(cwd: string, p: string): string | null {
+  const abs = isAbsolute(p) ? p : resolve(cwd, p);
+  const rel = relative(cwd, abs);
+  if (rel.startsWith("..") || isAbsolute(rel)) return null;
+  return rel === "" ? "." : rel.split("\\").join("/");
+}
+
+function pathOf(input: Record<string, unknown>): string | undefined {
+  for (const k of ["file_path", "notebook_path", "path"]) {
+    if (typeof input[k] === "string") return input[k] as string;
+  }
+  return undefined;
+}
+
+function contentOf(tool: string, input: Record<string, unknown>): string {
+  if (tool === "Write") return String(input.content ?? "");
+  if (tool === "Edit") return String(input.new_string ?? "");
+  if (tool === "MultiEdit" && Array.isArray(input.edits)) {
+    return (input.edits as Record<string, unknown>[]).map((e) => String(e.new_string ?? "")).join("\n");
+  }
+  if (tool === "NotebookEdit") return String(input.new_source ?? "");
+  return "";
+}
+
+const isProtected = (rel: string, protectedPaths: string[]) =>
+  protectedPaths.length > 0 && picomatch.isMatch(rel, protectedPaths, { dot: true });
+
+/** Split a shell command into the simple commands it chains together. */
+function segments(command: string): string[] {
+  return command.split(/&&|\|\||;|\|/).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * The guide that runs before every tool call. Pure function, so it is unit-tested
+ * directly; the PreToolUse hook is a thin wrapper around it.
+ */
+export function evaluateToolCall(tool: string, input: Record<string, unknown>, policy: StagePolicy): Decision {
+  if (tool === "Bash") {
+    const command = String(input.command ?? "");
+    if (policy.bashAllow.length === 0) return { allow: false, reason: `Stage "${policy.stage}" may not run shell commands.` };
+    if (/`|\$\(|>\s*[^&]|<\(/.test(command)) {
+      return { allow: false, reason: "Command substitution and output redirection are not allowed. Run the plain command." };
+    }
+    for (const re of ALWAYS_DENIED) {
+      if (re.test(command)) return { allow: false, reason: `Command blocked by harness policy (${re.source}).` };
+    }
+    for (const seg of segments(command)) {
+      if (!policy.bashAllow.some((prefix) => seg === prefix || seg.startsWith(prefix + " "))) {
+        return { allow: false, reason: `"${seg}" is not on this stage's command allow-list: ${policy.bashAllow.join(", ")}.` };
+      }
+    }
+    return { allow: true };
+  }
+
+  if (WRITE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
+    const p = pathOf(input);
+    if (p !== undefined) {
+      const rel = toRepoRelative(policy.cwd, p);
+      if (rel === null) return { allow: false, reason: `${p} is outside the repository. Work only inside ${policy.cwd}.` };
+      if (isProtected(rel, policy.protectedPaths)) {
+        return { allow: false, reason: `${rel} is a protected path (harness config, secrets or VCS internals).` };
+      }
+      if (WRITE_TOOLS.has(tool)) {
+        if (policy.writeScope.length === 0) return { allow: false, reason: `Stage "${policy.stage}" is read-only.` };
+        if (!picomatch.isMatch(rel, policy.writeScope, { dot: true })) {
+          return {
+            allow: false,
+            reason: `${rel} is outside this stage's write scope (${policy.writeScope.join(", ")}). Stay within the agreed file plan or ask a question.`,
+          };
+        }
+        const hits = scanText(contentOf(tool, input), rel, policy.contentSensors);
+        if (hits.length) return { allow: false, reason: `Write blocked before it happened:\n${formatHits(hits, rel)}` };
+      }
+    }
+  }
+  return { allow: true };
+}

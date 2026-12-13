@@ -1,0 +1,145 @@
+# AgenticRig
+
+**Agents bring the power. The rig decides where it goes.**
+
+AgenticRig is an agentic SDLC harness built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It takes a Jira work item from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
+
+> Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
+
+| Sailing | AgenticRig |
+| --- | --- |
+| Wind | The model's raw power |
+| Sails | Stage agents turning that power into work |
+| Standing rigging | Guides: tool lists, write scopes, protected paths, command allow-lists, sensors |
+| Running rigging | Gates and budgets, tightened or loosened by risk tier |
+| The crew | People at the approval gates |
+
+## How a run works
+
+```
+Jira issue ──> intake ─(spec gate)─> discovery ─> design ─(design gate)─> test ─> build ─> review ──> PR ─(merge: human)
+                                                                                          └─> release ─(release gate)
+```
+
+The **orchestrator is ordinary code**, not an LLM. It owns stage order, gates, retries, budgets and the kill switch. For every stage it:
+
+1. Starts **one Agent SDK session** with that stage's role prompt, tool list, model and turn limit (`permissionMode: "dontAsk"`, so nothing outside the stage's tool list can run).
+2. Runs a **PreToolUse guard** on every tool call: write scope (the design stage's file plan for the build stage), protected paths, command allow-list, and content scans for secrets and pack patterns such as PHI. Denials happen *before* the action and hold in any permission mode.
+3. Runs the stage's **sensors** when the agent finishes: tests (red for the test stage, green for build), drift (files outside the plan, deleted tests, `skip`/`only` markers), progress, secrets, pack patterns.
+4. If anything fails, it **resumes the same session** with the exact failures ("silent success, verbose failure") and retries, up to `maxAttemptsPerStage`. Then it **escalates** to a person and comments on the Jira issue.
+5. Checks the stage's **gate** if the issue's risk tier requires it. Gates pause the run until a named person approves, or send the stage back with their comment.
+
+Everything is recorded in a **hash-chained audit log**. The review stage produces a **traceability matrix** (criterion → tests → commit → approvals) that goes into the pull request and the Jira issue.
+
+## Quick start
+
+Requires Node.js 18.14+ and git.
+
+```bash
+npm install
+cp .env.example .env          # then fill it in (see below)
+npm run typecheck && npm test # 36 tests, no API key needed
+
+# See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
+npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
+```
+
+### Connect Jira (agenticjedi1.atlassian.net)
+
+1. Create an API token at <https://id.atlassian.com/manage-profile/security/api-tokens>.
+2. In `.env`, set `JIRA_EMAIL` and `JIRA_API_TOKEN`. `JIRA_BASE_URL` defaults to `https://agenticjedi1.atlassian.net`.
+3. Optionally set `jira.projectKey` and the transition names in `agenticrig.config.yaml` to match your workflow.
+4. Check the connection: `npx tsx src/cli.ts doctor --repo /path/to/target/repo`.
+
+Agents get **read-only** Jira tools (`get_issue`, `search_issues`) through an in-process MCP server. Only the orchestrator writes to Jira: run status, gate requests, escalations and the coverage table.
+
+### Connect GitHub (iPAASJedi/AgenticRig)
+
+- The orchestrator creates a branch `agenticrig/<KEY>-<summary>`, commits after the build stage, and pushes after review **using your own git credentials**. Agents can never push: `git push` is always denied by the guard.
+- Set `GITHUB_TOKEN` (fine-grained, "Pull requests: read and write" on the target repo) to open the PR automatically as a draft. Without it, the harness prints a link to open the PR yourself.
+- PRs go to `GITHUB_REPOSITORY` or `github.owner`/`github.repo` in the config (default `iPAASJedi/AgenticRig`). Point it at the repository the harness delivers into.
+
+### Model access
+
+Set `ANTHROPIC_API_KEY`, or use a cloud provider: `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_USE_VERTEX=1` or `CLAUDE_CODE_USE_FOUNDRY=1` with that provider's usual credentials.
+
+## Commands
+
+```bash
+agenticrig run <KEY> [--repo <path>] [--interactive]   # start or resume a run
+agenticrig approve <KEY> <gate> --by <name> [--reject --comment "..."]
+agenticrig status <KEY>
+agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
+agenticrig verify-audit <KEY>                           # check the audit hash chain
+agenticrig doctor                                       # config, model, Jira, GitHub and repo checks
+```
+
+Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` and `node dist/cli.js ...`.
+
+- **Gates** are `spec`, `design`, `merge` and `release`. By default: low risk has none, medium has `spec`, high has `spec`, `design` and `release`. Without `--interactive`, a gate writes a request under `.agenticrig/runs/<KEY>/gates/` and the run pauses; `approve` records the decision and `run` continues.
+- **Separation of duties:** whoever started a high-risk run cannot approve its gates.
+- **Change propagation:** edit `specs/<KEY>.md` and run again. Every downstream stage is marked stale and re-runs, and gates are asked again.
+- `--yes` auto-approves gates and is refused unless `--dry-run` is set.
+
+## Configuration
+
+Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target repository can carry its own copy.
+
+| Section | What it controls |
+| --- | --- |
+| `stages` | Order, role prompt, tool list, `writeScope` (`{issue}` and `{plan}` placeholders), `bashAllow`, sensors, gate, `maxTurns`, `skipForTiers` |
+| `sensors` | `command` sensors (`expect: pass` or `fail`) and built-ins: `drift`, `progress`, `secrets`, `patterns`, `file-exists` |
+| `risk` | Default tier and rules by label, component, issue type or summary regex; the highest matching rule wins, and the intake agent can raise the tier but never lower it |
+| `gates` | Which gates apply at each tier |
+| `budgets` | Run budget in USD, attempts per stage, and advisory/warning/critical thresholds (100% stops the run) |
+| `protectedPaths` | Paths no agent may read or write: secrets, `.git`, the harness's own config and run state |
+| `packs` | Plugin packs loaded into every session |
+
+## Packs (vertical extensions)
+
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors** and **protected paths**. The core never changes.
+
+- `packs/core`: skills for Gherkin acceptance criteria and traceability.
+- `packs/hls`: healthcare and life sciences. A PHI pattern sensor that blocks likely PHI in code, fixtures and log statements before it is written, and a PHI-handling skill. Enable it in `packs:`.
+
+## Evidence produced per run
+
+Under `.agenticrig/runs/<KEY>/` in the target repo (git-ignored automatically):
+
+- `state.json`: stages, attempts, costs, guard blocks, gates and approvers
+- `audit.jsonl`: every tool call (allowed or denied), sensor result, gate decision and budget event, hash-chained
+- `traceability.csv`: one row per acceptance criterion
+- `gates/*.json`: gate requests and decisions
+
+In the repository itself: `specs/<KEY>.md`, and `docs/agenticrig/<KEY>/discovery.md`, `design.md` and `release-notes.md`.
+
+## Project layout
+
+```
+src/
+  cli.ts, doctor.ts
+  orchestrator/   orchestrator.ts (state machine), risk.ts, prompt.ts, state.ts
+  agents/         runner.ts (Agent SDK session per stage), dryRun.ts (offline runner), outputs.ts (structured outputs)
+  guards/         policy.ts (pure guard), hooks.ts (PreToolUse, PostToolUse, PermissionDenied)
+  sensors/        runner.ts (command and built-in sensors), patterns.ts (secrets and pack patterns)
+  gates/          gates.ts (file, interactive, dry-run auto-approve)
+  evidence/       audit.ts (hash chain), traceability.ts
+  integrations/   jira/ (REST client + read-only MCP tools), github/ (branch, commit, push, PR)
+  budget/         budget.ts
+prompts/          one role prompt per stage
+packs/            core and hls plugin packs
+test/             node:test suites (guards, sensors, audit, risk, Jira client, orchestrator end to end)
+```
+
+## Security notes
+
+- Credentials come only from the environment (`.env` is git-ignored and is a protected path for agents).
+- Prompt and tool-output content is not written to the audit log: only paths, commands, sizes and decisions.
+- Run agents in a container or VM for production use; see the Agent SDK [hosting](https://code.claude.com/docs/en/agent-sdk/hosting) and [secure deployment](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guides for egress proxies and isolation.
+
+## Roadmap
+
+- Jira webhook or label trigger to start runs automatically
+- Grafana dashboards for cost, gate wait and DORA metrics. Telemetry export already works: set `CLAUDE_CODE_ENABLE_TELEMETRY=1` and the standard `OTEL_*` variables (see `.env.example`)
+- SSO identity for approvers instead of `--by`
+- Golden-task regression suite for harness changes

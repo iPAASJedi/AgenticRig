@@ -1,0 +1,6 @@
+{
+  "name": "core",
+  "description": "Generic skills. Adds no extra sensors.",
+  "patternSensors": [],
+  "protectedPaths": []
+}

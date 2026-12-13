@@ -1,0 +1,103 @@
+import { z } from "zod";
+
+/** Risk tiers drive which human gates and sensors apply. */
+export const RiskTier = z.enum(["low", "medium", "high"]);
+export type RiskTier = z.infer<typeof RiskTier>;
+
+export const StageId = z.enum(["intake", "discovery", "design", "test", "build", "review", "release"]);
+export type StageId = z.infer<typeof StageId>;
+
+export const GateId = z.enum(["spec", "design", "merge", "release"]);
+export type GateId = z.infer<typeof GateId>;
+
+/** A sensor is a deterministic check that runs after an agent acts. */
+export const SensorDef = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("command"),
+    command: z.string(),
+    /** "pass" = exit code 0 expected; "fail" = non-zero expected (red phase of TDD). */
+    expect: z.enum(["pass", "fail"]).default("pass"),
+    optional: z.boolean().default(false),
+    timeoutSec: z.number().int().positive().default(600),
+  }),
+  z.object({
+    type: z.literal("builtin"),
+    name: z.enum(["secrets", "drift", "file-exists", "patterns", "progress"]),
+    /** For file-exists: path template, {issue} is replaced with the issue key. */
+    path: z.string().optional(),
+  }),
+]);
+export type SensorDef = z.infer<typeof SensorDef>;
+
+export const StageDef = z.object({
+  id: StageId,
+  /** Prompt file under prompts/ (or absolute path). */
+  prompt: z.string(),
+  description: z.string(),
+  model: z.string().optional(),
+  /** Built-in tools this stage's agent may use. Least privilege per stage. */
+  tools: z.array(z.string()),
+  /** Globs the agent may write to. Empty = read-only stage. {issue} is replaced. */
+  writeScope: z.array(z.string()).default([]),
+  /** Bash command prefixes the agent may run. Empty = no Bash. */
+  bashAllow: z.array(z.string()).default([]),
+  /** Sensors run by the orchestrator after the agent finishes, in order. */
+  sensors: z.array(z.string()).default([]),
+  /** Gate checked after the stage succeeds, if the issue's risk tier requires it. */
+  gate: GateId.optional(),
+  maxTurns: z.number().int().positive().default(25),
+  /** Stage can be skipped entirely for these tiers (e.g. release for low risk). */
+  skipForTiers: z.array(RiskTier).default([]),
+});
+export type StageDef = z.infer<typeof StageDef>;
+
+export const RiskRule = z.object({
+  tier: RiskTier,
+  whenLabels: z.array(z.string()).default([]),
+  whenComponents: z.array(z.string()).default([]),
+  whenIssueTypes: z.array(z.string()).default([]),
+  whenSummaryMatches: z.string().optional(),
+});
+export type RiskRule = z.infer<typeof RiskRule>;
+
+export const Config = z.object({
+  version: z.literal(1),
+  project: z.object({
+    name: z.string(),
+    defaultBranch: z.string().default("main"),
+    testCommand: z.string().default("npm test"),
+    lintCommand: z.string().optional(),
+  }),
+  jira: z.object({
+    baseUrl: z.string().url(),
+    projectKey: z.string().optional(),
+    /** Optional transition names to move the issue as the run progresses. */
+    transitions: z
+      .object({ start: z.string().optional(), review: z.string().optional(), escalated: z.string().optional() })
+      .default({}),
+    postComments: z.boolean().default(true),
+  }),
+  github: z.object({
+    owner: z.string(),
+    repo: z.string(),
+    branchPrefix: z.string().default("agenticrig/"),
+    draftPullRequests: z.boolean().default(true),
+  }),
+  models: z.object({ default: z.string().default("sonnet") }).default({ default: "sonnet" }),
+  budgets: z.object({
+    runUsd: z.number().positive().default(10),
+    maxAttemptsPerStage: z.number().int().min(1).max(10).default(3),
+    /** Fractions of runUsd at which to warn: advisory, warning, critical. Breach = stop. */
+    consumptionTiers: z.array(z.number().gt(0).lt(1)).length(3).default([0.6, 0.75, 0.9]),
+  }),
+  risk: z.object({ default: RiskTier.default("medium"), rules: z.array(RiskRule).default([]) }),
+  /** Which gates apply at each risk tier. */
+  gates: z.record(RiskTier, z.array(GateId)),
+  /** Paths no agent may read or write (the harness, secrets, VCS internals). */
+  protectedPaths: z.array(z.string()).default([]),
+  sensors: z.record(z.string(), SensorDef),
+  stages: z.array(StageDef).min(1),
+  /** Plugin packs (Claude Code plugin folders) loaded into every agent session. */
+  packs: z.array(z.string()).default([]),
+});
+export type Config = z.infer<typeof Config>;

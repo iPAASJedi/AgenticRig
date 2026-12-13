@@ -1,0 +1,20 @@
+{
+  "name": "hls",
+  "description": "Healthcare and life sciences: blocks likely PHI in code, fixtures and logs before it is written.",
+  "patternSensors": [
+    {
+      "name": "phi",
+      "description": "Likely protected health information in code, fixtures or log statements",
+      "patterns": [
+        "\\b\\d{3}-\\d{2}-\\d{4}\\b",
+        "\\b(mrn|medical[_ ]?record[_ ]?(number|no))\\b\\s*[:=]\\s*['\"]?[A-Z0-9-]{5,}",
+        "\\b(dob|date[_ ]?of[_ ]?birth)\\b\\s*[:=]\\s*['\"]?\\d{1,4}[-/]\\d{1,2}[-/]\\d{1,4}",
+        "(console\\.log|logger\\.(info|debug|warn|error)|print|log\\.(info|debug))\\s*\\(.*\\b(patient|member|mrn|ssn|dob|diagnosis)",
+        "\\b(member[_ ]?id|subscriber[_ ]?id)\\b\\s*[:=]\\s*['\"][A-Z0-9]{6,}['\"]"
+      ],
+      "fileGlobs": ["**/*"],
+      "message": "Possible PHI. Use synthetic data in fixtures, and log identifiers only in hashed or redacted form."
+    }
+  ],
+  "protectedPaths": ["**/*.hl7", "**/real-data/**", "**/phi/**"]
+}

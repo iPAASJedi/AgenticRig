@@ -1,0 +1,349 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import { allProtectedPaths, type LoadedConfig } from "../config/load.js";
+import type { GateId, StageDef, StageId } from "../config/schema.js";
+import type { AgentRunner } from "../agents/runner.js";
+import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
+import { AuditLog } from "../evidence/audit.js";
+import { traceabilityMarkdown, writeTraceability } from "../evidence/traceability.js";
+import type { GateService } from "../gates/gates.js";
+import type { StagePolicy } from "../guards/policy.js";
+import { GitHubRepo } from "../integrations/github/client.js";
+import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
+import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
+import { SECRET_SENSOR } from "../sensors/patterns.js";
+import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
+import { Budget, type BudgetLevel } from "../budget/budget.js";
+import { currentUser, git } from "../util/exec.js";
+import { gatesFor, maxTier, ruleTier } from "./risk.js";
+import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
+import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
+
+export interface OrchestratorDeps {
+  runner: AgentRunner;
+  gate: GateService;
+  jira?: JiraClient;
+  github?: GitHubRepo;
+  /** Target repository the agents work in. */
+  repo: string;
+  dryRun: boolean;
+  log: (msg: string) => void;
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+const sha = (p: string) => (existsSync(p) ? createHash("sha256").update(readFileSync(p)).digest("hex") : "");
+
+/**
+ * The orchestrator is ordinary code, not an LLM: it owns the order of stages, the gates,
+ * retries, budgets and the kill switch. Each stage runs as one scoped agent session.
+ */
+export class Orchestrator {
+  private readonly cfg;
+  private audit!: AuditLog;
+  private budget!: Budget;
+
+  constructor(private readonly lc: LoadedConfig, private readonly d: OrchestratorDeps) {
+    this.cfg = lc.config;
+  }
+
+  private comment(key: string, text: string): Promise<void> {
+    if (!this.d.jira || !this.cfg.jira.postComments || this.d.dryRun) return Promise.resolve();
+    return this.d.jira.addComment(key, `[AgenticRig] ${text}`).catch((e) => this.d.log(`  (Jira comment failed: ${e})`));
+  }
+
+  private transition(key: string, name?: string): Promise<void> {
+    if (!this.d.jira || !name || this.d.dryRun) return Promise.resolve();
+    return this.d.jira.transition(key, name).then((ok) => { if (!ok) this.d.log(`  (No Jira transition named "${name}")`); }).catch((e) => this.d.log(`  (Jira transition failed: ${e})`));
+  }
+
+  private async workItem(key: string): Promise<WorkItem> {
+    if (this.d.jira && !this.d.dryRun) return this.d.jira.getIssue(key);
+    const local = join(this.d.repo, ".agenticrig", "issues", `${key}.json`);
+    if (existsSync(local)) return JSON.parse(readFileSync(local, "utf8")) as WorkItem;
+    return { key, summary: "Dry-run work item", description: "Add a request handler that returns success for valid requests and a validation error otherwise.", issueType: "Story", status: "To Do", labels: [], components: [], url: `local:${key}` };
+  }
+
+  private newState(item: WorkItem): RunState {
+    const { tier, reasons } = ruleTier(item, this.cfg.risk);
+    const now = new Date().toISOString();
+    return {
+      runId: `${item.key}-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}`,
+      issueKey: item.key, requestedBy: currentUser(this.d.repo), status: "running", tier, tierReasons: reasons,
+      baseRef: git(["rev-parse", "HEAD"], this.d.repo),
+      branch: `${this.cfg.github.branchPrefix}${item.key}-${slug(item.summary)}`,
+      stages: {}, gates: {}, filePlan: [], criteria: [], questions: [], costUsd: 0, startedAt: now, updatedAt: now,
+    };
+  }
+
+  /** Change propagation: if the spec changed since intake passed, everything downstream is stale. */
+  private propagateSpecChange(s: RunState): void {
+    const intake = s.stages.intake;
+    const now = sha(join(this.d.repo, artifactPaths(s.issueKey).spec));
+    if (intake?.status === "passed" && intake.artifactHash && now && now !== intake.artifactHash) {
+      this.d.log("Spec changed since intake: marking downstream stages and gates stale.");
+      for (const st of this.cfg.stages) {
+        if (st.id !== "intake" && s.stages[st.id]?.status === "passed") s.stages[st.id]!.status = "stale";
+      }
+      s.gates = {};
+      intake.artifactHash = now;
+      this.audit.write({ type: "run.spec-changed", runId: s.runId });
+    }
+  }
+
+  private scope(st: StageDef, s: RunState): string[] {
+    return st.writeScope.flatMap((g) => (g === "{plan}" ? s.filePlan : [g.replaceAll("{issue}", s.issueKey)]));
+  }
+
+  private policy(st: StageDef, s: RunState): StagePolicy {
+    return {
+      stage: st.id, cwd: this.d.repo, writeScope: this.scope(st, s), bashAllow: st.bashAllow,
+      protectedPaths: allProtectedPaths(this.lc),
+      contentSensors: [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)],
+    };
+  }
+
+  private role(st: StageDef): string {
+    const p = isAbsolute(st.prompt) ? st.prompt : join(this.lc.root, st.prompt);
+    return readFileSync(p, "utf8");
+  }
+
+  private onBudget(level: BudgetLevel, s: RunState): void {
+    if (level === "ok") return;
+    const msg = `Budget ${level}: $${this.budget.spentUsd.toFixed(2)} of $${this.budget.limitUsd.toFixed(2)} used.`;
+    this.d.log(`  ${msg}`);
+    this.audit.write({ type: "budget", runId: s.runId, level, spentUsd: this.budget.spentUsd });
+  }
+
+  async run(issueKey: string): Promise<RunState> {
+    const repo = this.d.repo;
+    ensureHarnessDir(repo);
+    const dir = runDir(repo, issueKey);
+    this.audit = new AuditLog(join(dir, "audit.jsonl"));
+    const item = await this.workItem(issueKey);
+    let s = loadState(repo, issueKey);
+    const fresh = !s;
+    if (!s) s = this.newState(item);
+    this.budget = new Budget(this.cfg.budgets.runUsd, this.cfg.budgets.consumptionTiers);
+    this.budget.add(s.costUsd);
+    if (s.status !== "done") s.status = "running";
+    this.propagateSpecChange(s);
+
+    if (fresh) {
+      this.audit.write({ type: "run.start", runId: s.runId, issue: item.key, tier: s.tier, tierReasons: s.tierReasons, dryRun: this.d.dryRun });
+      if (!this.d.dryRun) GitHubRepo.prepareBranch(repo, s.branch);
+      await this.comment(issueKey, `Run ${s.runId} started on branch ${s.branch}. Risk tier from rules: ${s.tier}.`);
+      await this.transition(issueKey, this.cfg.jira.transitions.start);
+    }
+    this.d.log(`Run ${s.runId} | ${item.key}: ${item.summary} | tier ${s.tier}${this.d.dryRun ? " | DRY RUN" : ""}`);
+
+    const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira) } : {};
+    // Drift is judged against every scope already agreed: earlier stages, and work kept from a previous pass.
+    const allowedScope: string[] = [".agenticrig/**"];
+    for (const st of this.cfg.stages) {
+      const prior = s.stages[st.id]?.status;
+      if (prior === "passed" || prior === "stale") allowedScope.push(...this.scope(st, s));
+    }
+
+    for (const st of this.cfg.stages) {
+      const cur = s.stages[st.id];
+      allowedScope.push(...this.scope(st, s));
+      if (cur?.status === "passed" || cur?.status === "skipped") {
+        if (!(await this.checkGate(st, s, item))) return this.finish(s);
+        continue;
+      }
+      if (st.skipForTiers.includes(s.tier)) {
+        s.stages[st.id] = { status: "skipped", attempts: 0, costUsd: 0 };
+        this.d.log(`- ${st.id}: skipped for ${s.tier} risk`);
+        continue;
+      }
+      if (killed(repo, issueKey)) return this.stop(s, "killed", "Kill switch is set.");
+      if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Run budget exhausted.");
+
+      const passed = await this.runStage(st, s, item, mcpServers, allowedScope);
+      saveState(repo, s);
+      if (!passed) {
+        const after = s.status as RunState["status"]; // runStage may have stopped the run
+        if (after === "killed" || after === "budget-stopped") return this.finish(s);
+        return this.escalate(s, st.id);
+      }
+      await this.afterStage(st.id, s, item);
+      if (!(await this.checkGate(st, s, item))) return this.finish(s);
+    }
+
+    s.status = "done";
+    this.audit.write({ type: "run.done", runId: s.runId, costUsd: s.costUsd, pr: s.pullRequestUrl });
+    await this.comment(issueKey, `Run complete. ${s.pullRequestUrl ? `Pull request: ${s.pullRequestUrl}. ` : ""}Merge is a human decision on the pull request. Cost: $${s.costUsd.toFixed(2)}.`);
+    await this.transition(issueKey, this.cfg.jira.transitions.review);
+    return this.finish(s);
+  }
+
+  private async runStage(st: StageDef, s: RunState, item: WorkItem, mcpServers: Record<string, McpServerConfig>, allowedScope: string[]): Promise<boolean> {
+    const stage = (s.stages[st.id] ??= { status: "pending", attempts: 0, costUsd: 0 });
+    const policy = this.policy(st, s);
+    const role = this.role(st);
+    const startSnapshot = snapshot(this.d.repo, s.baseRef);
+    let prompt = taskPrompt(st, item, s, policy.writeScope);
+    let resume: string | undefined;
+    stage.attempts = 0;
+    this.d.log(`- ${st.id}: started (write scope: ${policy.writeScope.join(", ") || "read-only"})`);
+
+    for (let attempt = 1; attempt <= this.cfg.budgets.maxAttemptsPerStage; attempt++) {
+      if (killed(this.d.repo, s.issueKey)) { s.status = "killed"; s.reason = "Kill switch is set."; return false; }
+      stage.attempts = attempt;
+      this.audit.write({ type: "stage.attempt", runId: s.runId, stage: st.id, attempt });
+      const res = await this.d.runner.run({
+        runId: s.runId, stage: st, role, prompt, cwd: this.d.repo,
+        model: st.model ?? this.cfg.models.default,
+        maxBudgetUsd: Math.max(0.01, this.budget.remainingUsd()),
+        policy, audit: this.audit,
+        outputSchema: STAGE_OUTPUT_SCHEMAS[st.id] ?? DEFAULT_OUTPUT_SCHEMA,
+        resumeSessionId: resume,
+        extraAllowedTools: ["intake", "discovery"].includes(st.id) && Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [],
+        mcpServers, pluginPaths: this.lc.packPaths, abort: new AbortController(),
+      });
+      stage.costUsd += res.costUsd;
+      s.costUsd += res.costUsd;
+      stage.sessionId = res.sessionId;
+      stage.denials = [...(stage.denials ?? []), ...res.denials];
+      this.onBudget(this.budget.add(res.costUsd), s);
+      if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Run budget exhausted."; return false; }
+
+      if (res.denials.length) this.d.log(`  attempt ${attempt}: guard blocked ${res.denials.length} action(s): ${res.denials[0].reason.split("\n")[0]}`);
+      this.applyOutputs(st.id, s, res.structured);
+
+      const sensorNames = st.sensors.filter((n) => !(this.d.dryRun && this.cfg.sensors[n]?.type === "command"));
+      const sensors = runSensors(sensorNames, this.cfg.sensors, {
+        cwd: this.d.repo, issueKey: s.issueKey, baseRef: s.baseRef, allowedScope,
+        packSensors: this.lc.packs.flatMap((p) => p.patternSensors), stageScope: policy.writeScope, stageSnapshot: startSnapshot,
+      });
+      stage.sensors = sensors.results;
+      this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
+
+      if (res.ok && sensors.ok) {
+        stage.status = "passed";
+        stage.summary = (res.structured as { summary?: string } | undefined)?.summary;
+        stage.feedback = undefined;
+        if (st.id === "intake") stage.artifactHash = sha(join(this.d.repo, artifactPaths(s.issueKey).spec));
+        this.d.log(`  ${st.id}: passed on attempt ${attempt} ($${stage.costUsd.toFixed(2)})`);
+        return true;
+      }
+      const failed = sensors.results.filter((r) => !r.ok && !r.optional).map((r) => r.name);
+      this.d.log(`  attempt ${attempt}: not done${res.error ? ` (agent: ${res.error})` : ""}${failed.length ? ` (sensors: ${failed.join(", ")})` : ""}`);
+      prompt = feedbackPrompt(sensorFeedback(sensors.results) + (res.error ? `\n\nAgent session ended with: ${res.error}` : ""), res.denials);
+      resume = res.sessionId;
+    }
+    stage.status = "failed";
+    return false;
+  }
+
+  private applyOutputs(stage: StageId, s: RunState, out: unknown): void {
+    if (!out || typeof out !== "object") return;
+    if (stage === "intake") {
+      const o = out as IntakeOutput;
+      const tier = maxTier(s.tier, o.riskTier);
+      if (tier !== s.tier) s.tierReasons.push(`intake agent -> ${o.riskTier}: ${o.riskReason}`);
+      s.tier = tier;
+      s.criteria = o.criteria.map((c) => ({ id: c.id, criterion: c.text, tests: [], covered: false }));
+      s.questions = o.questions;
+    }
+    if (stage === "design") s.filePlan = (out as DesignOutput).filePlan;
+    if (stage === "review") s.criteria = (out as ReviewOutput).criteria;
+  }
+
+  private async afterStage(stage: StageId, s: RunState, item: WorkItem): Promise<void> {
+    if (stage === "build" && !this.d.dryRun) {
+      const commit = GitHubRepo.commitAll(this.d.repo, `${s.issueKey}: ${item.summary}\n\nGenerated by AgenticRig run ${s.runId}.`);
+      if (commit) s.commit = commit;
+    }
+    if (stage === "review") {
+      const tr = {
+        issueKey: s.issueKey, specPath: artifactPaths(s.issueKey).spec, commit: s.commit, pullRequestUrl: s.pullRequestUrl,
+        approvals: Object.entries(s.gates).filter(([, g]) => g?.status === "approved").map(([gate, g]) => ({ gate, by: g!.by ?? "", at: g!.at ?? "" })),
+        criteria: s.criteria,
+      };
+      const csv = join(runDir(this.d.repo, s.issueKey), "traceability.csv");
+      const { uncovered } = writeTraceability(csv, tr);
+      this.audit.write({ type: "evidence.traceability", runId: s.runId, path: csv, uncovered });
+      if (!this.d.dryRun && this.d.github) {
+        GitHubRepo.commitAll(this.d.repo, `${s.issueKey}: review evidence`);
+        GitHubRepo.push(this.d.repo, s.branch);
+        const pr = await this.d.github.openPullRequest({
+          head: s.branch, base: this.cfg.project.defaultBranch, draft: this.cfg.github.draftPullRequests,
+          title: `${s.issueKey}: ${item.summary}`,
+          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
+        });
+        s.pullRequestUrl = pr.url;
+        this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : `  Push done. Open the pull request here: ${pr.url}`);
+      }
+      await this.comment(s.issueKey, `Review complete. ${uncovered.length ? `Uncovered criteria: ${uncovered.join(", ")}.` : "Every acceptance criterion has a test."}\n${traceabilityMarkdown(tr)}`);
+    }
+  }
+
+  /** Returns false when the run must pause or stop at this gate. */
+  private async checkGate(st: StageDef, s: RunState, item: WorkItem): Promise<boolean> {
+    const gate = st.gate as GateId | undefined;
+    if (!gate || !gatesFor(s.tier, this.cfg.gates).includes(gate)) return true;
+    if (s.gates[gate]?.status === "approved") return true;
+    const a = artifactPaths(s.issueKey);
+    const summary = [
+      `${item.key}: ${item.summary}`,
+      `Stage "${st.id}" passed all sensors. ${s.stages[st.id]?.summary ?? ""}`,
+      s.questions.length ? `Open questions:\n${s.questions.map((q) => `  - ${q}`).join("\n")}` : "No open questions.",
+      s.criteria.length ? `Acceptance criteria: ${s.criteria.map((c) => c.id).join(", ")}` : "",
+    ].filter(Boolean).join("\n");
+    const evidence = [gate === "spec" ? a.spec : gate === "design" ? a.design : gate === "release" ? a.releaseNotes : "traceability.csv", `.agenticrig/runs/${s.issueKey}/audit.jsonl`];
+    const decision = await this.d.gate.request({ issueKey: s.issueKey, gate, tier: s.tier, summary, evidence });
+    this.audit.write({ type: "gate", runId: s.runId, gate, status: decision.status, by: decision.by, comment: decision.comment });
+
+    if (decision.status === "approved") {
+      s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
+      this.d.log(`  gate ${gate}: approved by ${decision.by}`);
+      await this.comment(s.issueKey, `Gate "${gate}" approved by ${decision.by}.`);
+      return true;
+    }
+    if (decision.status === "rejected") {
+      s.gates[gate] = { status: "rejected", by: decision.by, at: decision.at, comment: decision.comment };
+      s.stages[st.id] = { ...(s.stages[st.id] ?? { attempts: 0, costUsd: 0 }), status: "pending", feedback: decision.comment };
+      this.d.gate.reset?.(gate);
+      s.status = "changes-requested";
+      s.reason = `Gate "${gate}" rejected by ${decision.by}: ${decision.comment ?? ""}`;
+      this.d.log(`  gate ${gate}: changes requested. Run again to rework the ${st.id} stage.`);
+      await this.comment(s.issueKey, s.reason);
+      return false;
+    }
+    s.gates[gate] = { status: "pending" };
+    s.status = "waiting-gate";
+    s.reason = `Waiting for gate "${gate}". Approve with: agenticrig approve ${s.issueKey} ${gate} --by <name>`;
+    this.d.log(`  ${s.reason}`);
+    await this.comment(s.issueKey, `Waiting for human approval at gate "${gate}" (risk ${s.tier}).\n${summary}`);
+    return false;
+  }
+
+  private async escalate(s: RunState, stage: StageId): Promise<RunState> {
+    const st = s.stages[stage];
+    const why = st?.sensors?.filter((r) => !r.ok).map((r) => `${r.name}: ${r.details.split("\n")[0]}`).join("; ") ?? "agent did not finish";
+    s.status = "escalated";
+    s.reason = `Stage "${stage}" did not pass after ${st?.attempts} attempt(s): ${why}`;
+    this.d.log(`ESCALATED: ${s.reason}`);
+    this.audit.write({ type: "run.escalated", runId: s.runId, stage, reason: s.reason });
+    await this.comment(s.issueKey, `Escalated to a human. ${s.reason}`);
+    await this.transition(s.issueKey, this.cfg.jira.transitions.escalated);
+    return this.finish(s);
+  }
+
+  private async stop(s: RunState, status: "killed" | "budget-stopped", reason: string): Promise<RunState> {
+    s.status = status;
+    s.reason = reason;
+    this.d.log(`STOPPED: ${reason}`);
+    this.audit.write({ type: `run.${status}`, runId: s.runId, reason });
+    await this.comment(s.issueKey, `Run stopped: ${reason}`);
+    return this.finish(s);
+  }
+
+  private finish(s: RunState): RunState {
+    saveState(this.d.repo, s);
+    return s;
+  }
+}

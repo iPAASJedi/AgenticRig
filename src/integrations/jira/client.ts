@@ -1,0 +1,129 @@
+/** Minimal Jira Cloud REST v3 client. Credentials come from the environment, never from config files. */
+
+export interface WorkItem {
+  key: string;
+  summary: string;
+  description: string;
+  issueType: string;
+  status: string;
+  priority?: string;
+  labels: string[];
+  components: string[];
+  url: string;
+}
+
+export interface JiraOptions {
+  baseUrl: string;
+  email: string;
+  apiToken: string;
+  fetchImpl?: typeof fetch;
+}
+
+type Adf = { type: string; text?: string; content?: Adf[]; attrs?: Record<string, unknown> };
+
+/** Flatten Atlassian Document Format to plain text, keeping paragraph and list structure. */
+export function adfToText(node: Adf | null | undefined): string {
+  if (!node) return "";
+  if (node.type === "text") return node.text ?? "";
+  if (node.type === "hardBreak") return "\n";
+  const inner = (node.content ?? []).map(adfToText);
+  switch (node.type) {
+    case "paragraph":
+    case "heading":
+      return inner.join("") + "\n";
+    case "listItem":
+      return "- " + inner.join("").trim() + "\n";
+    case "codeBlock":
+      return "```\n" + inner.join("") + "\n```\n";
+    default:
+      return inner.join("");
+  }
+}
+
+/** Plain text to ADF: one paragraph per line, so multi-line evidence stays readable in Jira. */
+export function textToAdf(text: string): Adf & { version: 1 } {
+  const content: Adf[] = text
+    .split("\n")
+    .map((l) => (l.trim() ? { type: "paragraph", content: [{ type: "text", text: l }] } : { type: "paragraph", content: [] }));
+  return { type: "doc", version: 1, content };
+}
+
+export class JiraError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export class JiraClient {
+  private readonly base: string;
+  private readonly auth: string;
+  private readonly f: typeof fetch;
+
+  constructor(opts: JiraOptions) {
+    this.base = opts.baseUrl.replace(/\/+$/, "");
+    this.auth = "Basic " + Buffer.from(`${opts.email}:${opts.apiToken}`).toString("base64");
+    this.f = opts.fetchImpl ?? fetch;
+  }
+
+  /** Build a client from JIRA_BASE_URL (or the given default), JIRA_EMAIL and JIRA_API_TOKEN. */
+  static fromEnv(defaultBaseUrl: string, env: NodeJS.ProcessEnv = process.env): JiraClient {
+    const email = env.JIRA_EMAIL, apiToken = env.JIRA_API_TOKEN;
+    if (!email || !apiToken) throw new Error("Set JIRA_EMAIL and JIRA_API_TOKEN (see .env.example).");
+    return new JiraClient({ baseUrl: env.JIRA_BASE_URL || defaultBaseUrl, email, apiToken });
+  }
+
+  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.f(`${this.base}${path}`, {
+      method,
+      headers: { Authorization: this.auth, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new JiraError(`Jira ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`, res.status);
+    }
+    return (res.status === 204 ? undefined : await res.json()) as T;
+  }
+
+  /** Connection check: who the API token belongs to. */
+  async myself(): Promise<{ accountId: string; displayName: string; emailAddress?: string }> {
+    return this.req("GET", "/rest/api/3/myself");
+  }
+
+  async getIssue(key: string): Promise<WorkItem> {
+    const fields = "summary,description,issuetype,labels,components,priority,status";
+    const r = await this.req<{ key: string; fields: Record<string, any> }>("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`);
+    const f = r.fields;
+    return {
+      key: r.key,
+      summary: f.summary ?? "",
+      description: adfToText(f.description).trim(),
+      issueType: f.issuetype?.name ?? "Task",
+      status: f.status?.name ?? "",
+      priority: f.priority?.name,
+      labels: f.labels ?? [],
+      components: (f.components ?? []).map((c: { name: string }) => c.name),
+      url: `${this.base}/browse/${r.key}`,
+    };
+  }
+
+  async searchIssues(jql: string, maxResults = 20): Promise<{ key: string; summary: string; status: string }[]> {
+    const r = await this.req<{ issues: { key: string; fields: Record<string, any> }[] }>("POST", "/rest/api/3/search/jql", {
+      jql, maxResults, fields: ["summary", "status"],
+    });
+    return r.issues.map((i) => ({ key: i.key, summary: i.fields.summary ?? "", status: i.fields.status?.name ?? "" }));
+  }
+
+  async addComment(key: string, text: string): Promise<void> {
+    await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: textToAdf(text) });
+  }
+
+  /** Move the issue by transition name. Returns false when no transition has that name. */
+  async transition(key: string, name: string): Promise<boolean> {
+    const r = await this.req<{ transitions: { id: string; name: string }[] }>("GET", `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`);
+    const t = r.transitions.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!t) return false;
+    await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id: t.id } });
+    return true;
+  }
+}

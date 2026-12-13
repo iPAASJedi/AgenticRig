@@ -1,0 +1,79 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { GateId, RiskTier, StageId } from "../config/schema.js";
+import type { SensorResult } from "../sensors/runner.js";
+import type { CriterionCoverage } from "../evidence/traceability.js";
+
+export type StageStatus = "pending" | "passed" | "failed" | "skipped" | "stale";
+export type RunStatus = "running" | "waiting-gate" | "changes-requested" | "escalated" | "budget-stopped" | "killed" | "done";
+
+export interface StageState {
+  status: StageStatus;
+  attempts: number;
+  costUsd: number;
+  sessionId?: string;
+  summary?: string;
+  sensors?: SensorResult[];
+  denials?: { tool: string; reason: string }[];
+  /** Hash of the stage's main artifact when it passed (used for change propagation). */
+  artifactHash?: string;
+  /** Reviewer comment when a gate after this stage was rejected; fed back on the next attempt. */
+  feedback?: string;
+}
+
+export interface GateState {
+  status: "pending" | "approved" | "rejected";
+  by?: string;
+  at?: string;
+  comment?: string;
+}
+
+export interface RunState {
+  runId: string;
+  issueKey: string;
+  /** Who started the run; may not approve its own high-risk gates. */
+  requestedBy: string;
+  status: RunStatus;
+  reason?: string;
+  tier: RiskTier;
+  tierReasons: string[];
+  baseRef: string;
+  branch: string;
+  stages: Partial<Record<StageId, StageState>>;
+  gates: Partial<Record<GateId, GateState>>;
+  filePlan: string[];
+  criteria: CriterionCoverage[];
+  questions: string[];
+  costUsd: number;
+  commit?: string;
+  pullRequestUrl?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export const harnessDir = (repo: string) => join(repo, ".agenticrig");
+export const runDir = (repo: string, key: string) => join(harnessDir(repo), "runs", key);
+
+export function loadState(repo: string, key: string): RunState | null {
+  const p = join(runDir(repo, key), "state.json");
+  return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as RunState) : null;
+}
+
+export function saveState(repo: string, s: RunState): void {
+  const dir = runDir(repo, s.issueKey);
+  mkdirSync(dir, { recursive: true });
+  s.updatedAt = new Date().toISOString();
+  writeFileSync(join(dir, "state.json"), JSON.stringify(s, null, 2));
+}
+
+/** Kill switch: a KILL file for the whole repo or one run stops work before the next step. */
+export function killed(repo: string, key: string): boolean {
+  return existsSync(join(harnessDir(repo), "KILL")) || existsSync(join(runDir(repo, key), "KILL"));
+}
+
+/** Make sure run state never gets committed by accident. */
+export function ensureHarnessDir(repo: string): void {
+  mkdirSync(harnessDir(repo), { recursive: true });
+  const gi = join(harnessDir(repo), ".gitignore");
+  if (!existsSync(gi)) writeFileSync(gi, "*\n");
+}
