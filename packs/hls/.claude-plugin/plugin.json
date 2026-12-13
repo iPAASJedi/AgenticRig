@@ -1,5 +1,5 @@
 {
   "name": "agenticrig-hls",
-  "version": "0.1.0",
-  "description": "AgenticRig healthcare and life sciences pack: PHI handling skill, used with the PHI pattern sensor."
+  "version": "0.2.0",
+  "description": "AgenticRig healthcare and life sciences pack: HIPAA technical safeguards, de-identification and breach-response skills, used with the pack's HIPAA sensors and risk rules."
 }

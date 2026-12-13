@@ -1,0 +1,124 @@
+# HIPAA control map for the AgenticRig HLS pack.
+# One entry per rule: the citation, what the current regulation says about it, the AgenticRig
+# default, and how the harness enforces or evidences it.
+#
+#   current:    R = required, A = addressable, S = standard (as in 45 CFR, current through 2026).
+#               HHS has proposed removing the R/A distinction; AgenticRig treats all as required.
+#   enforced:   sensor  = blocked mechanically by a pattern sensor or guard
+#               gate    = a human approves at a risk-tier gate
+#               review  = the reviewer agent must address it in its summary
+#               skill   = guidance loaded into every agent session
+#               evidence= produced automatically as audit evidence
+#
+# Not legal advice. Using this pack does not by itself make a system HIPAA compliant.
+source: 45 CFR Parts 160 and 164 (eCFR, current as of July 2026)
+default_posture: all implementation specifications treated as required
+
+security_rule_technical_safeguards:
+  - cite: "164.312(a)(1)"
+    title: Access control
+    current: S
+    enforced: [review, gate, skill]
+  - cite: "164.312(a)(2)(i)"
+    title: Unique user identification
+    current: R
+    enforced: [review, skill, evidence]
+    note: Harness runs record the requester and every approver by identity.
+  - cite: "164.312(a)(2)(ii)"
+    title: Emergency access procedure
+    current: R
+    enforced: [review, gate, skill]
+  - cite: "164.312(a)(2)(iii)"
+    title: Automatic logoff
+    current: A
+    enforced: [review, skill]
+  - cite: "164.312(a)(2)(iv)"
+    title: Encryption and decryption
+    current: A
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-integrity-and-crypto]
+  - cite: "164.312(b)"
+    title: Audit controls
+    current: S
+    enforced: [review, skill, evidence]
+    note: The harness's own hash-chained audit log covers agent activity; the app must audit access to records.
+  - cite: "164.312(c)(1)"
+    title: Integrity
+    current: S
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-integrity-and-crypto]
+  - cite: "164.312(c)(2)"
+    title: Mechanism to authenticate ePHI
+    current: A
+    enforced: [review, skill]
+  - cite: "164.312(d)"
+    title: Person or entity authentication
+    current: S
+    enforced: [review, gate, skill]
+  - cite: "164.312(e)(1)"
+    title: Transmission security
+    current: S
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-transmission-security, hipaa-integrity-and-crypto]
+  - cite: "164.312(e)(2)(i)"
+    title: Integrity controls in transit
+    current: A
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-integrity-and-crypto]
+  - cite: "164.312(e)(2)(ii)"
+    title: Encryption in transit
+    current: A
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-transmission-security]
+
+security_rule_documentation:
+  - cite: "164.316(b)(1)"
+    title: Written policies, procedures and records of required actions
+    current: S
+    enforced: [evidence]
+    note: Specs, designs, ADRs, gate decisions and audit logs are kept per run.
+  - cite: "164.316(b)(2)(i)"
+    title: Retain documentation 6 years from creation or last effective date
+    current: R
+    enforced: [evidence, skill]
+    note: The harness never deletes run evidence. Retention of the repository and .agenticrig/runs is the client's responsibility.
+  - cite: "164.316(b)(2)(ii)"
+    title: Make documentation available to those implementing it
+    current: R
+    enforced: [evidence]
+  - cite: "164.316(b)(2)(iii)"
+    title: Review and update documentation periodically
+    current: R
+    enforced: [gate]
+
+privacy_rule:
+  - cite: "164.502(b), 164.514(d)"
+    title: Minimum necessary
+    enforced: [sensor, review, skill]
+    sensors: [hipaa-phi-in-logs]
+  - cite: "164.514(b)(2)"
+    title: De-identification, Safe Harbor (18 identifiers)
+    enforced: [sensor, skill]
+    sensors: [hipaa-identifiers, hipaa-contact-details-in-data]
+    note: Test data must be synthetic; real or de-identified production data stays out of the repository (protected paths).
+
+breach_notification:
+  - cite: "164.402"
+    title: Breach presumption and four-factor risk assessment
+    enforced: [skill]
+  - cite: "164.404"
+    title: Notify individuals within 60 calendar days of discovery
+    enforced: [skill]
+  - cite: "164.406"
+    title: Media notice when more than 500 residents of a state or jurisdiction are affected
+    enforced: [skill]
+  - cite: "164.408"
+    title: Notify HHS (immediately for 500 or more; annual log for fewer)
+    enforced: [skill]
+  - cite: "164.410"
+    title: Business associate notifies covered entity within 60 days (or the BAA's shorter term)
+    enforced: [skill]
+    note: Agents escalate suspected exposure to a person and never notify anyone themselves.
+
+risk_tiering:
+  note: The pack adds rules that make work labelled phi, ephi, hipaa, patient-safety, consent, breach or de-identification, or summaries mentioning them, high risk, so spec, design and release gates apply.

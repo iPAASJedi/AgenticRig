@@ -1,20 +1,193 @@
 {
   "name": "hls",
-  "description": "Healthcare and life sciences: blocks likely PHI in code, fixtures and logs before it is written.",
+  "description": "Healthcare and life sciences pack. Encodes HIPAA Security, Privacy and Breach Notification rules (45 CFR Parts 160 and 164) as guards, sensors, risk rules and skills. Supports compliance work; it is not legal advice and does not make a system compliant on its own.",
   "patternSensors": [
     {
-      "name": "phi",
-      "description": "Likely protected health information in code, fixtures or log statements",
+      "name": "hipaa-identifiers",
+      "description": "HIPAA Safe Harbor identifiers (45 CFR 164.514(b)(2)): SSNs, medical record, plan, account, license and device numbers in code, tests and data",
       "patterns": [
-        "\\b\\d{3}-\\d{2}-\\d{4}\\b",
-        "\\b(mrn|medical[_ ]?record[_ ]?(number|no))\\b\\s*[:=]\\s*['\"]?[A-Z0-9-]{5,}",
-        "\\b(dob|date[_ ]?of[_ ]?birth)\\b\\s*[:=]\\s*['\"]?\\d{1,4}[-/]\\d{1,2}[-/]\\d{1,4}",
-        "(console\\.log|logger\\.(info|debug|warn|error)|print|log\\.(info|debug))\\s*\\(.*\\b(patient|member|mrn|ssn|dob|diagnosis)",
-        "\\b(member[_ ]?id|subscriber[_ ]?id)\\b\\s*[:=]\\s*['\"][A-Z0-9]{6,}['\"]"
+        "\\b(?!000|666|9\\d\\d)\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}\\b",
+        "\\b(mrn|medical[_ ]?record[_ ]?(number|no|num))\\b['\\\"]?\\s*[:=]\\s*['\\\"]?(?!SYN-|TEST-)[A-Z0-9-]{5,}",
+        "\\b(member|subscriber|beneficiary|policy|account|plan|license|licence|certificate|device|serial)[_ ]?(id|number|no|num)\\b['\\\"]?\\s*[:=]\\s*['\\\"](?!SYN-|TEST-)[A-Z0-9-]{6,}['\\\"]"
       ],
-      "fileGlobs": ["**/*"],
-      "message": "Possible PHI. Use synthetic data in fixtures, and log identifiers only in hashed or redacted form."
+      "fileGlobs": [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.py",
+        "**/*.java",
+        "**/*.kt",
+        "**/*.go",
+        "**/*.cs",
+        "**/*.rb",
+        "**/*.php",
+        "**/*.scala",
+        "**/*.swift",
+        "**/test/**",
+        "**/tests/**",
+        "**/__tests__/**",
+        "**/fixtures/**",
+        "**/__fixtures__/**",
+        "**/seed/**",
+        "**/seeds/**",
+        "**/data/**",
+        "**/*.fixture.*",
+        "**/*.csv",
+        "**/*.tsv",
+        "**/*.ndjson"
+      ],
+      "message": "Looks like a real identifier (45 CFR 164.514(b)(2) Safe Harbor list). Use synthetic ids prefixed SYN- or TEST-, and never SSN-shaped values."
+    },
+    {
+      "name": "hipaa-contact-details-in-data",
+      "description": "Real-looking emails and phone numbers in tests, fixtures and seed data (45 CFR 164.514(b)(2)(i)(D)-(F))",
+      "patterns": [
+        "\\b[A-Z0-9._%+-]+@(?!example\\.(com|org|net)\\b|[A-Z0-9.-]*\\.(test|invalid|localhost|example)\\b)[A-Z0-9.-]+\\.[A-Z]{2,}\\b",
+        "(?<![\\d-])\\(?\\d{3}\\)?[-. ](?!555)\\d{3}[-. ]\\d{4}\\b"
+      ],
+      "fileGlobs": [
+        "**/test/**",
+        "**/tests/**",
+        "**/__tests__/**",
+        "**/fixtures/**",
+        "**/__fixtures__/**",
+        "**/seed/**",
+        "**/seeds/**",
+        "**/data/**",
+        "**/*.fixture.*",
+        "**/*.csv",
+        "**/*.tsv",
+        "**/*.ndjson"
+      ],
+      "message": "Looks like a real email or phone number in test data. Use emails at example.com or a .test domain, and phone numbers in the 555 exchange."
+    },
+    {
+      "name": "hipaa-phi-in-logs",
+      "description": "PHI written to logs or console output (minimum necessary, 164.502(b); audit logs must record access, not content)",
+      "patterns": [
+        "(console\\.(log|info|warn|error|debug)|logger\\.(info|debug|warn|warning|error|trace)|log\\.(info|debug|warn|error)|logging\\.(info|debug|warning|error)|print|println|System\\.out\\.print(ln)?)\\s*\\(.*\\b(patient|member|mrn|ssn|dob|birth_?date|date_?of_?birth|diagnos\\w*|given_?name|family_?name|first_?name|last_?name|phone|email|insurance|medication)\\b"
+      ],
+      "fileGlobs": [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.py",
+        "**/*.java",
+        "**/*.kt",
+        "**/*.go",
+        "**/*.cs",
+        "**/*.rb",
+        "**/*.php",
+        "**/*.scala",
+        "**/*.swift"
+      ],
+      "message": "Logging patient fields is not allowed. Log a request id or record id only; access auditing (164.312(b)) records who accessed which record, never the PHI itself."
+    },
+    {
+      "name": "hipaa-transmission-security",
+      "description": "Unencrypted transport for ePHI (45 CFR 164.312(e)(1), (e)(2)(ii))",
+      "patterns": [
+        "\\bhttp://(?!localhost\\b|127\\.0\\.0\\.1\\b|0\\.0\\.0\\.0\\b|\\[::1\\]|www\\.w3\\.org\\b|json-schema\\.org\\b|schemas\\.|[^/\\s'\\\"`]+\\.(test|local|localhost|internal|example)\\b)[^\\s'\\\"`]+",
+        "\\b(ftp|telnet)://"
+      ],
+      "fileGlobs": [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.py",
+        "**/*.java",
+        "**/*.kt",
+        "**/*.go",
+        "**/*.cs",
+        "**/*.rb",
+        "**/*.php",
+        "**/*.scala",
+        "**/*.swift",
+        "**/*.yaml",
+        "**/*.yml",
+        "**/*.properties",
+        "**/*.conf",
+        "**/*.toml",
+        "**/Dockerfile",
+        "**/*.tf"
+      ],
+      "message": "ePHI must travel over TLS. Use https:// (or a localhost/.test address in tests)."
+    },
+    {
+      "name": "hipaa-integrity-and-crypto",
+      "description": "Disabled certificate checks or weak cryptography (45 CFR 164.312(a)(2)(iv), (c)(1), (e)(2)(i))",
+      "patterns": [
+        "rejectUnauthorized\\s*:\\s*false",
+        "NODE_TLS_REJECT_UNAUTHORIZED\\s*=\\s*['\\\"]?0",
+        "\\bverify\\s*=\\s*False\\b",
+        "InsecureSkipVerify\\s*:\\s*true",
+        "\\bcrypto\\.createCipher\\(",
+        "createHash\\(\\s*['\\\"](md5|sha1)['\\\"]\\s*\\).*(password|passwd|pwd|secret)",
+        "\\b(SSLv3|TLSv1_0|TLSv1_1|TLSv1\\.0|TLSv1\\.1)\\b"
+      ],
+      "fileGlobs": [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.py",
+        "**/*.java",
+        "**/*.kt",
+        "**/*.go",
+        "**/*.cs",
+        "**/*.rb",
+        "**/*.php",
+        "**/*.scala",
+        "**/*.swift",
+        "**/*.yaml",
+        "**/*.yml",
+        "**/*.properties",
+        "**/*.conf",
+        "**/*.toml",
+        "**/Dockerfile",
+        "**/*.tf"
+      ],
+      "message": "Certificate verification must stay on, and ePHI needs current cryptography (TLS 1.2+, AES-GCM, bcrypt/scrypt/argon2 for secrets)."
     }
   ],
-  "protectedPaths": ["**/*.hl7", "**/real-data/**", "**/phi/**"]
+  "protectedPaths": [
+    "**/*.hl7",
+    "**/*.x12",
+    "**/*.edi",
+    "**/*.837",
+    "**/*.835",
+    "**/real-data/**",
+    "**/phi/**",
+    "**/prod-extracts/**",
+    "**/*.dcm"
+  ],
+  "riskRules": [
+    {
+      "tier": "high",
+      "whenLabels": [
+        "phi",
+        "ephi",
+        "hipaa",
+        "patient-safety",
+        "consent",
+        "breach",
+        "de-identification"
+      ]
+    },
+    {
+      "tier": "high",
+      "whenSummaryMatches": "(\\bphi\\b|ephi|hipaa|medical record|consent|de-?identif|breach|disclos|\\bx12\\b|\\bhl7\\b|audit log|encrypt)"
+    }
+  ]
 }

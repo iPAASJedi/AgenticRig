@@ -38,7 +38,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 36 tests, no API key needed
+npm run typecheck && npm test # 45 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -83,7 +83,7 @@ Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` an
 
 ## Configuration
 
-Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target repository can carry its own copy.
+Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target repository can carry its own copy, which takes precedence. Prompt and pack paths in it resolve in the target repo first, then in the harness, so it can reuse the harness defaults by name and override any one of them with a local file.
 
 | Section | What it controls |
 | --- | --- |
@@ -97,10 +97,10 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 
 ## Packs (vertical extensions)
 
-A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors** and **protected paths**. The core never changes.
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **protected paths** and **risk rules** (packs can only raise a tier, never lower it). The core never changes.
 
 - `packs/core`: skills for Gherkin acceptance criteria and traceability.
-- `packs/hls`: healthcare and life sciences. A PHI pattern sensor that blocks likely PHI in code, fixtures and log statements before it is written, and a PHI-handling skill. Enable it in `packs:`.
+- `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. See [`packs/hls/README.md`](packs/hls/README.md) and the control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml). Enable it in `packs:`.
 
 ## Evidence produced per run
 

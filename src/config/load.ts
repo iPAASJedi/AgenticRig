@@ -1,8 +1,9 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
-import { Config } from "./schema.js";
+import { Config, RiskRule } from "./schema.js";
 
 /** A pattern sensor contributed by a pack, e.g. the HLS pack's PHI detector. */
 export const PatternSensor = z.object({
@@ -21,12 +22,17 @@ export const PackManifest = z.object({
   description: z.string().default(""),
   patternSensors: z.array(PatternSensor).default([]),
   protectedPaths: z.array(z.string()).default([]),
+  /** Risk rules added to the config's own rules, e.g. a compliance pack marking PHI work high risk. */
+  riskRules: z.array(RiskRule).default([]),
 });
 export type PackManifest = z.infer<typeof PackManifest>;
 
+/** The harness install itself (two levels up from src/config or dist/config). */
+export const HARNESS_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
 export interface LoadedConfig {
   config: Config;
-  /** Directory the config file lives in (the harness root). */
+  /** Directory the config file lives in (a target repo, or the harness root). */
   root: string;
   /** Absolute paths of enabled packs. */
   packPaths: string[];
@@ -58,13 +64,26 @@ export function loadConfig(configPath: string): LoadedConfig {
   const packPaths: string[] = [];
   const packs: PackManifest[] = [];
   for (const p of config.packs) {
-    const packDir = isAbsolute(p) ? p : join(root, p);
+    const packDir = resolveAsset(root, p);
     const manifestPath = join(packDir, "agenticrig-pack.json");
     if (!existsSync(manifestPath)) throw new Error(`Pack manifest missing: ${manifestPath}`);
     packs.push(PackManifest.parse(JSON.parse(readFileSync(manifestPath, "utf8"))));
     packPaths.push(packDir);
   }
+  // Packs may only raise risk: their "low" rules are ignored, and the highest matching rule wins.
+  config.risk.rules.push(...packs.flatMap((p) => p.riskRules).filter((r) => r.tier !== "low"));
   return { config, root, packPaths, packs };
+}
+
+/**
+ * Prompts and packs are looked up next to the config first, then in the harness. A target
+ * repo's config can therefore say "prompts/intake.md" or "packs/hls" and use the harness
+ * defaults, or ship its own file at that path to override one.
+ */
+export function resolveAsset(configRoot: string, p: string): string {
+  if (isAbsolute(p)) return p;
+  const local = join(configRoot, p);
+  return existsSync(local) ? local : join(HARNESS_ROOT, p);
 }
 
 /** Every protected path: from config plus every enabled pack. */
