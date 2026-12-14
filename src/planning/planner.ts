@@ -18,8 +18,10 @@ import { SECRET_SENSOR, formatHits, scanText } from "../sensors/patterns.js";
 import type { SensorResult } from "../sensors/runner.js";
 import { currentUser } from "../util/exec.js";
 import { publishPlan, publishPlanPayloads } from "./publish.js";
+import type { ConfluenceClient } from "../integrations/confluence/client.js";
+import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
 import { checkEpic, checkRequirements, checkStories } from "./quality.js";
-import { epicMarkdown, requirementsMarkdown, requirementsTraceCsv, storiesMarkdown } from "./render.js";
+import { epicMarkdown, requirementsMarkdown, requirementsTraceCsv, storiesMarkdown, storyMarkdown } from "./render.js";
 import { GATE_AFTER, PLAN_STAGES, loadPlan, planDir, planDocs, savePlan, type PlanGateId, type PlanState } from "./state.js";
 import { PLAN_OUTPUT_SCHEMAS, type EpicOutput, type RequirementsOutput, type StoriesOutput } from "./types.js";
 
@@ -32,6 +34,8 @@ export interface PlannerDeps {
   /** Optional brief (PRD, meeting notes) to plan from, in addition to the epic. */
   brief?: string;
   log: (msg: string) => void;
+  /** Confluence client; pages are published only when config.confluence.enabled. */
+  confluence?: ConfluenceClient;
 }
 
 const DESCRIPTIONS: Record<PlanStageId, string> = {
@@ -71,6 +75,67 @@ export class Planner {
     if (!existsSync(abs)) throw new Error(`Brief not found: ${abs}`);
     const t = readFileSync(abs, "utf8");
     return t.length > MAX_BRIEF_CHARS ? `${t.slice(0, MAX_BRIEF_CHARS)}\n\n[brief truncated at ${MAX_BRIEF_CHARS} characters]` : t;
+  }
+
+  private publisher(s: PlanState): ConfluencePublisher {
+    return new ConfluencePublisher(this.cfg.confluence, {
+      client: this.d.confluence, jira: this.d.jira, jiraBaseUrl: this.cfg.jira.baseUrl, dryRun: this.d.dryRun,
+      sensors: this.inputSensors(), audit: this.audit, runId: s.planId, evidenceDir: planDir(this.d.repo, s.epicKey), log: this.d.log,
+    });
+  }
+
+  private pageStatus(s: PlanState, gate: PlanGateId, what: string): string {
+    const n = Object.keys(s.published.stories).length;
+    const backlog = s.gates.backlog;
+    if (s.status === "published" || n) return `${what} approved; backlog approved by ${backlog?.by ?? "n/a"} and ${n} stories published to Jira.`;
+    const g = s.gates[gate];
+    if (g?.status === "approved") return `${what} approved at the ${gate} gate by ${g.by} on ${g.at?.slice(0, 10)}${gate === "backlog" ? "." : ". Awaiting backlog approval."}`;
+    if (!this.gateApplies(gate, s)) return `${what} passed the harness checks; no ${gate} gate applies at ${s.tier} risk. Awaiting backlog approval.`;
+    return `${what} proposed by AgenticRig, risk ${s.tier}. Awaiting approval at the ${gate} gate.`;
+  }
+
+  /** Epic page: the enhanced epic with its requirements, under the configured parent (the space home by default). */
+  private async publishEpicPage(s: PlanState, item: WorkItem): Promise<void> {
+    const pub = this.publisher(s);
+    const { epic: e, requirements: r } = s.outputs;
+    if (!pub.enabled("epic") || !e || !r) return;
+    const page = await pub.publish({
+      kind: "epic", issueKey: s.epicKey, title: `${s.epicKey}: ${e.title}`, status: this.pageStatus(s, "epic", "Epic"),
+      source: `${planDocs(s.epicKey).epic}, ${planDocs(s.epicKey).requirements}`,
+      markdown: [pageBody(epicMarkdown(s.epicKey, e, r.requirements)), "", "## Requirements", "", pageBody(requirementsMarkdown(s.epicKey, item.summary, r), 1)].join("\n"),
+      linkTo: [s.epicKey], known: s.confluence?.epic,
+    });
+    if (page) s.confluence = { ...s.confluence, epic: page };
+  }
+
+  /** User stories page: the backlog with coverage, under the epic page. */
+  private async publishStoriesPage(s: PlanState): Promise<void> {
+    const pub = this.publisher(s);
+    const { stories: st, requirements: r } = s.outputs;
+    if (!pub.enabled("stories") || !st || !r) return;
+    const page = await pub.publish({
+      kind: "stories", issueKey: s.epicKey, title: `${s.epicKey}: User stories`, status: this.pageStatus(s, "backlog", "Backlog"),
+      source: planDocs(s.epicKey).stories, markdown: pageBody(storiesMarkdown(s.epicKey, st, r.requirements, s.published.stories)),
+      parentId: s.confluence?.epic?.id, linkTo: [s.epicKey], known: s.confluence?.stories,
+    });
+    if (page) s.confluence = { ...s.confluence, stories: page };
+  }
+
+  /** One page per published story, under the stories page. Delivery's intake later updates the same page with the spec. */
+  private async publishStoryPages(s: PlanState): Promise<void> {
+    const pub = this.publisher(s);
+    if (!pub.enabled("story") || !s.outputs.stories) return;
+    for (const story of s.outputs.stories.stories) {
+      const key = s.published.stories[story.id];
+      if (!key) continue;
+      const page = await pub.publish({
+        kind: "story", issueKey: key, title: `${key}: ${story.title}`,
+        status: `Planned from epic ${s.epicKey}; backlog approved by ${s.gates.backlog?.by ?? "n/a"}. Delivery has not started.`,
+        source: `${planDocs(s.epicKey).stories} (${story.id})`, markdown: storyMarkdown(s.epicKey, story, s.published.stories),
+        parentId: s.confluence?.stories?.id, linkTo: [key], known: s.confluence?.storyPages?.[story.id],
+      });
+      if (page) s.confluence = { ...s.confluence, storyPages: { ...s.confluence?.storyPages, [story.id]: page } };
+    }
   }
 
   private inputSensors() {
@@ -221,6 +286,8 @@ export class Planner {
         }
         const docs = this.render(s, item);
         this.audit.write({ type: "plan.rendered", runId: s.planId, stage, docs });
+        if (stage === "epic") await this.publishEpicPage(s, item);
+        if (stage === "stories") await this.publishStoriesPage(s);
       }
       if (!(await this.checkGate(stage, s, item))) return this.finish(s);
     }
@@ -248,6 +315,9 @@ export class Planner {
     }
     this.render(s, item);
     s.status = "published";
+    await this.publishStoryPages(s);
+    await this.publishStoriesPage(s);
+    await this.publishEpicPage(s, item);
     this.audit.write({ type: "plan.published", runId: s.planId, stories: s.published.stories, links: s.published.links, costUsd: s.costUsd });
     this.d.log(`Published ${Object.keys(s.published.stories).length} stories under ${epicKey}. Each one can now go through: agenticrig run <STORY-KEY>`);
     return this.finish(s);
@@ -340,6 +410,9 @@ export class Planner {
     if (decision.status === "approved") {
       s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
       this.d.log(`  gate ${gate}: approved by ${decision.by}`);
+      // Page status lines follow the decision.
+      if (gate === "epic" || gate === "backlog") await this.publishEpicPage(s, item);
+      if (gate === "backlog") await this.publishStoriesPage(s);
       return true;
     }
     if (decision.status === "rejected") {

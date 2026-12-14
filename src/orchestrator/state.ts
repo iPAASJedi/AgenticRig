@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PageRef } from "../integrations/confluence/client.js";
 import type { GateId, RiskTier, StageId } from "../config/schema.js";
 import type { SensorResult } from "../sensors/runner.js";
 import type { CriterionCoverage } from "../evidence/traceability.js";
@@ -49,6 +50,8 @@ export interface RunState {
   costUsd: number;
   commit?: string;
   pullRequestUrl?: string;
+  /** Confluence pages the harness keeps for this story. */
+  confluence?: { story?: PageRef; design?: PageRef };
   startedAt: string;
   updatedAt: string;
 }

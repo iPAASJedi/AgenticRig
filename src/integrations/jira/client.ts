@@ -138,6 +138,30 @@ export class JiraClient {
     await this.req("POST", "/rest/api/3/issueLink", { type: { name: type }, outwardIssue: { key: outwardKey }, inwardIssue: { key: inwardKey } });
   }
 
+  /**
+   * Create or update a web link on an issue. The globalId makes it idempotent: posting the same
+   * globalId again updates the link instead of adding a second one.
+   */
+  async upsertRemoteLink(key: string, link: { globalId: string; url: string; title: string; summary?: string; relationship?: string }): Promise<void> {
+    await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/remotelink`, {
+      globalId: link.globalId,
+      relationship: link.relationship ?? "Wiki Page",
+      object: { url: link.url, title: link.title, ...(link.summary ? { summary: link.summary } : {}), icon: { url16x16: `${this.base}/wiki/favicon.ico`, title: "Confluence" } },
+    });
+  }
+
+  /** The web link with this globalId, or null. */
+  async getRemoteLink(key: string, globalId: string): Promise<{ url: string; title: string } | null> {
+    try {
+      const r = await this.req<{ object?: { url: string; title: string } } | { object?: { url: string; title: string } }[]>("GET", `/rest/api/3/issue/${encodeURIComponent(key)}/remotelink?globalId=${encodeURIComponent(globalId)}`);
+      const one = Array.isArray(r) ? r[0] : r;
+      return one?.object ? { url: one.object.url, title: one.object.title } : null;
+    } catch (e) {
+      if (e instanceof JiraError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
   async addComment(key: string, text: string | (Adf & { version: 1 })): Promise<void> {
     await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: typeof text === "string" ? textToAdf(text) : text });
   }

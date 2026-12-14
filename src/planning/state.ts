@@ -5,6 +5,7 @@ import type { Adf } from "../integrations/jira/client.js";
 import { harnessDir } from "../orchestrator/state.js";
 import type { GateState, StageState } from "../orchestrator/state.js";
 import type { PlanOutputs } from "./types.js";
+import type { PageRef } from "../integrations/confluence/client.js";
 
 export type PlanGateId = "requirements" | "epic" | "backlog";
 export const PLAN_GATES: PlanGateId[] = ["requirements", "epic", "backlog"];
@@ -38,6 +39,8 @@ export interface PlanState {
     links: string[];
     summaryCommentAt?: string;
   };
+  /** Confluence pages the harness keeps for this epic. */
+  confluence?: { epic?: PageRef; stories?: PageRef; storyPages?: Record<string, PageRef> };
   startedAt: string;
   updatedAt: string;
 }

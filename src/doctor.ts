@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { loadConfig, resolveAsset, skillsFor, type LoadedConfig } from "./config/load.js";
 import { JiraClient } from "./integrations/jira/client.js";
+import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { git } from "./util/exec.js";
 
 /** Pre-flight checks: config, model access, Jira connection, GitHub token, target repo. */
@@ -56,6 +57,15 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       }
       if (!e.FHIR_VALIDATE_URL && !e.FHIR_VALIDATOR_JAR) warn("FHIR R4: no terminology or profile validation; set FHIR_VALIDATOR_JAR or FHIR_VALIDATE_URL for full checks");
     }
+    const cf = lc?.config.confluence;
+    if (cf?.enabled) {
+      try {
+        const sp = await ConfluenceClient.fromEnv(cf.baseUrl ?? lc!.config.jira.baseUrl).space(cf.spaceKey);
+        ok(`Confluence: space ${cf.spaceKey} (id ${sp.id}); pages under ${cf.parentPageId ?? `home page ${sp.homepageId}`}; publishing ${Object.entries(cf.pages).filter(([, v]) => v).map(([k]) => k).join(", ")}`);
+      } catch (err) {
+        fail(`Confluence space ${cf.spaceKey}: ${err instanceof Error ? err.message : err}`);
+      }
+    } else ok("Confluence: not enabled (set confluence.enabled in the config to publish epic, story and design pages)");
     if (e.GITHUB_TOKEN) ok(`GitHub token set (PRs open on ${e.GITHUB_REPOSITORY ?? `${lc.config.github.owner}/${lc.config.github.repo}`})`);
     else warn("GITHUB_TOKEN not set: the harness will push the branch and print a link to open the PR yourself");
   }

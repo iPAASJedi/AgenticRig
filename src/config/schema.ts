@@ -124,6 +124,25 @@ export const Guardrails = z.object({
   ]),
 });
 
+/** Living documentation in Confluence, written by the harness (never by agents) as stages pass. */
+export const ConfluenceConfig = z.object({
+  enabled: z.boolean().default(false),
+  /** Defaults to jira.baseUrl: Jira and Confluence share an Atlassian site. */
+  baseUrl: z.string().url().optional(),
+  /** Space key from the space URL, e.g. MyHealthAp for /wiki/spaces/MyHealthAp. */
+  spaceKey: z.string(),
+  /** Page that epic pages go under, and story pages without an epic page. Defaults to the space home page. */
+  parentPageId: z.string().optional(),
+  /** Which pages to keep. */
+  pages: z.object({
+    epic: z.boolean().default(true),
+    stories: z.boolean().default(true),
+    story: z.boolean().default(true),
+    design: z.boolean().default(true),
+  }).default({ epic: true, stories: true, story: true, design: true }),
+});
+export type ConfluenceConfig = z.infer<typeof ConfluenceConfig>;
+
 export const Config = z.object({
   version: z.literal(1),
   project: z.object({
@@ -167,5 +186,6 @@ export const Config = z.object({
   /** Plugin packs (Claude Code plugin folders) loaded into every agent session. */
   packs: z.array(z.string()).default([]),
   planning: PlanningConfig.default(PlanningConfig.parse({})),
+  confluence: ConfluenceConfig.optional(),
 });
 export type Config = z.infer<typeof Config>;

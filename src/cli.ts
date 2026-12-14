@@ -16,6 +16,7 @@ import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/
 import { currentUser } from "./util/exec.js";
 import { doctor } from "./doctor.js";
 import { validateFhirFiles } from "./fhir/cli.js";
+import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { DryRunPlanRunner } from "./planning/dryRun.js";
 import { Planner } from "./planning/planner.js";
 import { PLAN_GATES, loadPlan, planDir, type PlanGateId } from "./planning/state.js";
@@ -121,7 +122,8 @@ async function main(): Promise<number> {
     const lc = loadConfig(configPath);
     const jira = dryRun ? undefined : JiraClient.fromEnv(lc.config.jira.baseUrl);
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(planDir(repo, key));
-    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, repo, dryRun, brief: values.brief, log: (m) => console.log(m) });
+    const confluence = !dryRun && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
+    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m) });
     const p = await planner.plan(key);
     console.log(`\nResult: ${p.status}${p.reason && p.status !== "previewed" ? ` (${p.reason})` : ""}. Evidence: ${planDir(repo, key)}`);
     return ["published", "previewed", "waiting-gate"].includes(p.status) ? 0 : 1;
@@ -138,6 +140,7 @@ async function main(): Promise<number> {
     const orch = new Orchestrator(lc, {
       runner: dryRun ? new DryRunRunner(key) : new SdkAgentRunner(),
       gate, jira, github, repo, dryRun, log: (m) => console.log(m),
+      confluence: !dryRun && cfg.confluence?.enabled ? ConfluenceClient.fromEnv(cfg.confluence.baseUrl ?? cfg.jira.baseUrl) : undefined,
     });
     const s = await orch.run(key);
     console.log(`\nResult: ${s.status}${s.reason ? ` (${s.reason})` : ""}. Evidence: ${runDir(repo, key)}`);

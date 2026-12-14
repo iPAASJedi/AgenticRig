@@ -16,6 +16,8 @@ import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
 import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
+import type { ConfluenceClient } from "../integrations/confluence/client.js";
+import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
 import { describeHits, describeSignals, screenInputs } from "../guards/untrusted.js";
 import { Budget, type BudgetLevel } from "../budget/budget.js";
 import { currentUser, git } from "../util/exec.js";
@@ -32,6 +34,8 @@ export interface OrchestratorDeps {
   repo: string;
   dryRun: boolean;
   log: (msg: string) => void;
+  /** Confluence client; pages are published only when config.confluence.enabled. */
+  confluence?: ConfluenceClient;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -177,7 +181,8 @@ export class Orchestrator {
 
     const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]) } : {};
     // Drift is judged against every scope already agreed: earlier stages, and work kept from a previous pass.
-    const allowedScope: string[] = [".agenticrig/**"];
+    // Harness-written planning documents (docs/agenticrig/<EPIC>/) are not agent drift; agents still cannot write there (write scope).
+    const allowedScope: string[] = [".agenticrig/**", "docs/agenticrig/**"];
     for (const st of this.cfg.stages) {
       const prior = s.stages[st.id]?.status;
       if (prior === "passed" || prior === "stale") allowedScope.push(...this.scope(st, s));
@@ -303,7 +308,55 @@ export class Orchestrator {
     if (stage === "review") s.criteria = (out as ReviewOutput).criteria;
   }
 
+  private publisher(s: RunState): ConfluencePublisher {
+    return new ConfluencePublisher(this.cfg.confluence, {
+      client: this.d.confluence, jira: this.d.jira, jiraBaseUrl: this.cfg.jira.baseUrl, dryRun: this.d.dryRun,
+      sensors: [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)], audit: this.audit, runId: s.runId,
+      evidenceDir: runDir(this.d.repo, s.issueKey), log: this.d.log,
+    });
+  }
+
+  /** Where a page stands relative to its gate, for the status line at the top of the page. */
+  private gateStatus(s: RunState, gate: GateId, what: string): string {
+    const g = s.gates[gate];
+    if (g?.status === "approved") return `${what} approved at the ${gate} gate by ${g.by} on ${g.at?.slice(0, 10)}.`;
+    if (!gatesFor(s.tier, this.cfg.gates).includes(gate)) return `${what} passed the harness checks; no ${gate} gate applies at ${s.tier} risk.`;
+    return `${what} proposed by AgenticRig, risk ${s.tier}. Awaiting approval at the ${gate} gate.`;
+  }
+
+  /** Story page: the approved spec. Updates the page planning created for this story, if there is one. */
+  private async publishStory(s: RunState, item: WorkItem): Promise<void> {
+    const pub = this.publisher(s);
+    if (!pub.enabled("story")) return;
+    const spec = join(this.d.repo, artifactPaths(s.issueKey).spec);
+    if (!existsSync(spec)) return;
+    const page = await pub.publish({
+      kind: "story", issueKey: s.issueKey, title: `${s.issueKey}: ${item.summary}`, status: this.gateStatus(s, "spec", "Specification"),
+      source: artifactPaths(s.issueKey).spec, markdown: pageBody(readFileSync(spec, "utf8")), linkTo: [s.issueKey], known: s.confluence?.story,
+    });
+    if (page) s.confluence = { ...s.confluence, story: page };
+  }
+
+  /** Architecture page: the blueprint plus the ADRs it wrote, as a child of the story page. */
+  private async publishDesign(s: RunState): Promise<void> {
+    const pub = this.publisher(s);
+    if (!pub.enabled("design")) return;
+    const path = artifactPaths(s.issueKey).design;
+    if (!existsSync(join(this.d.repo, path))) return;
+    const design = readFileSync(join(this.d.repo, path), "utf8");
+    const adrs = [...new Set(design.match(/docs\/adr\/[\w.-]+\.md/g) ?? [])].filter((a) => existsSync(join(this.d.repo, a)));
+    const markdown = [pageBody(design), ...(adrs.length ? ["", "## Architecture decision records", ""] : []),
+      ...adrs.flatMap((a) => [`### ${a}`, "", pageBody(readFileSync(join(this.d.repo, a), "utf8"), 2), ""])].join("\n");
+    const page = await pub.publish({
+      kind: "design", issueKey: s.issueKey, title: `${s.issueKey}: Solution design`, status: this.gateStatus(s, "design", "Design"),
+      source: [path, ...adrs].join(", "), markdown, parentId: s.confluence?.story?.id, linkTo: [s.issueKey], known: s.confluence?.design,
+    });
+    if (page) s.confluence = { ...s.confluence, design: page };
+  }
+
   private async afterStage(stage: StageId, s: RunState, item: WorkItem): Promise<void> {
+    if (stage === "intake") await this.publishStory(s, item);
+    if (stage === "design") await this.publishDesign(s);
     if (stage === "build" && !this.d.dryRun) {
       const commit = GitHubRepo.commitAll(this.d.repo, `${s.issueKey}: ${item.summary}\n\nGenerated by AgenticRig run ${s.runId}.`);
       if (commit) s.commit = commit;
@@ -323,7 +376,7 @@ export class Orchestrator {
         const pr = await this.d.github.openPullRequest({
           head: s.branch, base: this.cfg.project.defaultBranch, draft: this.cfg.github.draftPullRequests,
           title: `${s.issueKey}: ${item.summary}`,
-          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
+          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", ...(s.confluence?.design || s.confluence?.story ? [[s.confluence.story ? `Story: ${s.confluence.story.url}` : "", s.confluence.design ? `Solution design: ${s.confluence.design.url}` : ""].filter(Boolean).join(" | "), ""] : []), "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
         });
         s.pullRequestUrl = pr.url;
         this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : `  Push done. Open the pull request here: ${pr.url}`);
@@ -352,6 +405,9 @@ export class Orchestrator {
       s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
       this.d.log(`  gate ${gate}: approved by ${decision.by}`);
       await this.comment(s.issueKey, `Gate "${gate}" approved by ${decision.by}.`);
+      // The page's status line follows the decision.
+      if (gate === "spec") await this.publishStory(s, item);
+      if (gate === "design") await this.publishDesign(s);
       return true;
     }
     if (decision.status === "rejected") {

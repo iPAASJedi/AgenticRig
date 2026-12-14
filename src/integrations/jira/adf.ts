@@ -3,15 +3,17 @@
  * writes: headings (#..###), paragraphs, "- " and "1. " lists, fenced code blocks, tables with a
  * header row, and **bold** / `code` inline marks.
  */
-type Node = { type: string; text?: string; content?: Node[]; attrs?: Record<string, unknown>; marks?: { type: string }[] };
+type Node = { type: string; text?: string; content?: Node[]; attrs?: Record<string, unknown>; marks?: { type: string; attrs?: Record<string, unknown> }[] };
 
 function inline(text: string): Node[] {
   const out: Node[] = [];
-  const re = /(\*\*([^*]+)\*\*|`([^`]+)`)/g;
+  const re = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/g;
   let last = 0;
   for (let m; (m = re.exec(text)); ) {
     if (m.index > last) out.push({ type: "text", text: text.slice(last, m.index) });
-    out.push(m[2] !== undefined ? { type: "text", text: m[2], marks: [{ type: "strong" }] } : { type: "text", text: m[3], marks: [{ type: "code" }] });
+    if (m[2] !== undefined) out.push({ type: "text", text: m[2], marks: [{ type: "strong" }] });
+    else if (m[3] !== undefined) out.push({ type: "text", text: m[3], marks: [{ type: "code" }] });
+    else out.push({ type: "text", text: m[4], marks: [{ type: "link", attrs: { href: m[5] } }] });
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ type: "text", text: text.slice(last) });
@@ -28,8 +30,15 @@ export function markdownToAdf(md: string): { type: "doc"; version: 1; content: N
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
-    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
     if (h) { content.push({ type: "heading", attrs: { level: h[1].length }, content: inline(h[2]) }); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { content.push({ type: "rule" }); i++; continue; }
+    if (/^\s*>/.test(line)) {
+      const body: string[] = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
+      content.push({ type: "blockquote", content: markdownToAdf(body.join("\n")).content.filter((n) => n.type === "paragraph" || n.type === "bulletList" || n.type === "orderedList") });
+      continue;
+    }
     if (line.startsWith("```")) {
       const lang = line.slice(3).trim();
       const body: string[] = [];
@@ -63,7 +72,7 @@ export function markdownToAdf(md: string): { type: "doc"; version: 1; content: N
       continue;
     }
     const buf: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,3}\s|```|\s*[-*]\s|\s*\d+\.\s|\s*\|)/.test(lines[i])) buf.push(lines[i++].trim());
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*[-*]\s|\s*\d+\.\s|\s*\||\s*>)/.test(lines[i])) buf.push(lines[i++].trim());
     if (!buf.length) buf.push(lines[i++].trim());
     content.push(para(buf.join(" ")));
   }

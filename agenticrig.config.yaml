@@ -112,6 +112,13 @@ planning:
   # storyPointsField: customfield_10016   # your site's story points field, if you want estimates set
   labels: [agenticrig]
 
+# Living documentation in Confluence, written by the harness after each stage passes (agents have no Confluence access).
+# confluence:
+#   enabled: true
+#   spaceKey: MyHealthAp          # from /wiki/spaces/<key>
+#   parentPageId: "688304"        # default: the space home page
+#   pages: { epic: true, stories: true, story: true, design: true }
+
 stages:
   - id: intake
     prompt: prompts/intake.md
