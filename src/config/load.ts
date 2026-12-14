@@ -30,6 +30,8 @@ export const PackManifest = z.object({
   sensors: z.record(z.string(), SensorDef).default({}),
   /** Sensors the pack appends to stages, e.g. { "build": ["fhir-r4"] }. */
   stageSensors: z.partialRecord(StageId, z.array(z.string())).default({}),
+  /** Planning rules the pack adds, e.g. NFR categories every epic must address. */
+  planning: z.object({ requiredNfrCategories: z.array(z.string()).default([]) }).default({ requiredNfrCategories: [] }),
 });
 export type PackManifest = z.infer<typeof PackManifest>;
 
@@ -78,6 +80,9 @@ export function loadConfig(configPath: string): LoadedConfig {
   }
   // Packs may only raise risk: their "low" rules are ignored, and the highest matching rule wins.
   config.risk.rules.push(...packs.flatMap((p) => p.riskRules).filter((r) => r.tier !== "low"));
+  for (const pack of packs) {
+    for (const c of pack.planning.requiredNfrCategories) if (!config.planning.requiredNfrCategories.includes(c)) config.planning.requiredNfrCategories.push(c);
+  }
   // Packs add sensors to stages; they never remove or redefine the config's own.
   for (const pack of packs) {
     for (const [name, def] of Object.entries(pack.sensors)) config.sensors[name] ??= def;

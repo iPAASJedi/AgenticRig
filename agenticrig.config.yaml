@@ -74,6 +74,24 @@ sensors:
   tests-green:    { type: command, command: "${project.testCommand}", expect: pass }
   # lint:         { type: command, command: "${project.lintCommand}", expect: pass, optional: true }
 
+# Plan lane: agenticrig plan <EPIC>. Every value below is the default; delete what you do not change.
+planning:
+  gates:                      # the backlog gate before anything is written to Jira always applies
+    low: []
+    medium: [requirements]
+    high: [requirements, epic]
+  requiredNfrCategories: [security, performance, availability, observability]   # packs add more (hls: privacy, compliance)
+  storyPointScale: [1, 2, 3, 5, 8, 13]
+  maxStoryPoints: 8           # larger stories must be split
+  maxCriteriaPerStory: 8
+  vagueTerms: []              # extra words to reject on top of the built-in list
+  storyIssueType: Story
+  epicUpdate: description     # or "comment"; the original description is kept at the end
+  renameEpic: false
+  dependencyLinkType: Blocks
+  # storyPointsField: customfield_10016   # your site's story points field, if you want estimates set
+  labels: [agenticrig]
+
 stages:
   - id: intake
     prompt: prompts/intake.md

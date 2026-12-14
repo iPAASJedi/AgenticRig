@@ -16,10 +16,15 @@ import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/
 import { currentUser } from "./util/exec.js";
 import { doctor } from "./doctor.js";
 import { validateFhirFiles } from "./fhir/cli.js";
+import { DryRunPlanRunner } from "./planning/dryRun.js";
+import { Planner } from "./planning/planner.js";
+import { PLAN_GATES, loadPlan, planDir, type PlanGateId } from "./planning/state.js";
 
 const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 
 Usage:
+  agenticrig plan <EPIC-KEY> [--brief <file>] [--repo <path>] [--interactive] [--dry-run [--yes]]
+                                   requirements -> enhanced epic -> user stories -> Jira, with gates
   agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]]
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
   agenticrig status <ISSUE-KEY> [--repo <path>]
@@ -29,7 +34,7 @@ Usage:
   agenticrig validate-fhir <file...> [--server <base>] [--jar <validator_cli.jar>] [--profile <url>] [--ig <pkg#ver>] [--json]
                                    FHIR R4 checks; --json prints an OperationOutcome
 
-Gates: ${GateId.options.join(", ")}
+Gates: delivery ${GateId.options.filter((g) => !(PLAN_GATES as string[]).includes(g)).join(", ")}; planning ${PLAN_GATES.join(", ")}
 Environment: see .env.example (ANTHROPIC_API_KEY or a cloud provider, JIRA_*, GITHUB_TOKEN).`;
 
 function loadDotEnv(root: string): void {
@@ -46,7 +51,7 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       repo: { type: "string" }, config: { type: "string" }, by: { type: "string" }, comment: { type: "string" },
-      reject: { type: "boolean" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
+      reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
     },
@@ -76,8 +81,15 @@ async function main(): Promise<number> {
   }
   if (!key) { console.error("Missing <ISSUE-KEY>.\n\n" + HELP); return 2; }
   if (cmd === "status") {
+    const p = loadPlan(repo, key);
+    if (p) {
+      console.log(`${p.planId} | plan ${p.status}${p.reason ? ` | ${p.reason}` : ""}\ntier ${p.tier} | cost $${p.costUsd.toFixed(2)}`);
+      for (const [id, st] of Object.entries(p.stages)) console.log(`  ${id.padEnd(12)} ${st!.status.padEnd(8)} attempts ${st!.attempts} $${st!.costUsd.toFixed(2)}`);
+      for (const [g, st] of Object.entries(p.gates)) console.log(`  gate ${g.padEnd(12)} ${st!.status}${st!.by ? ` by ${st!.by}` : ""}`);
+      for (const [sid, k] of Object.entries(p.published.stories)) console.log(`  ${sid} -> ${k}`);
+    }
     const s = loadState(repo, key);
-    if (!s) { console.log(`No run for ${key} in ${repo}.`); return 1; }
+    if (!s) { if (!p) console.log(`No plan or run for ${key} in ${repo}.`); return p ? 0 : 1; }
     console.log(`${s.runId} | ${s.status}${s.reason ? ` | ${s.reason}` : ""}\ntier ${s.tier} (${s.tierReasons.join("; ")}) | branch ${s.branch} | cost $${s.costUsd.toFixed(2)}`);
     for (const [id, st] of Object.entries(s.stages)) console.log(`  ${id.padEnd(10)} ${st!.status.padEnd(8)} attempts ${st!.attempts} $${st!.costUsd.toFixed(2)}${st!.denials?.length ? ` guard-blocks ${st!.denials.length}` : ""}`);
     for (const [g, st] of Object.entries(s.gates)) console.log(`  gate ${g.padEnd(8)} ${st!.status}${st!.by ? ` by ${st!.by}` : ""}`);
@@ -85,21 +97,34 @@ async function main(): Promise<number> {
     return 0;
   }
   if (cmd === "verify-audit") {
-    const r = AuditLog.verify(join(runDir(repo, key), "audit.jsonl"));
+    const planLog = join(planDir(repo, key), "audit.jsonl");
+    const r = AuditLog.verify(existsSync(join(runDir(repo, key), "audit.jsonl")) || !existsSync(planLog) ? join(runDir(repo, key), "audit.jsonl") : planLog);
     console.log(r.ok ? `Audit chain intact (${r.records} records).` : `Audit chain BROKEN at record ${r.brokenAt}.`);
     return r.ok ? 0 : 1;
   }
   if (cmd === "approve") {
     const gate = GateId.parse(gateArg);
     if (!values.by) { console.error("--by <name> is required: approvals carry a person's identity."); return 2; }
-    const s = loadState(repo, key);
+    const isPlan = (PLAN_GATES as string[]).includes(gate);
+    const s = isPlan ? loadPlan(repo, key) : loadState(repo, key);
     if (s?.tier === "high" && s.requestedBy === values.by) {
       console.error(`Separation of duties: ${values.by} started this high-risk run and cannot approve its gates.`);
       return 3;
     }
-    FileGate.decide(runDir(repo, key), gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
-    console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Continue with: agenticrig run ${key}`);
+    FileGate.decide(isPlan ? planDir(repo, key) : runDir(repo, key), gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
+    console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Continue with: agenticrig ${isPlan ? "plan" : "run"} ${key}`);
     return 0;
+  }
+  if (cmd === "plan") {
+    const dryRun = !!values["dry-run"];
+    if (values.yes && !dryRun) { console.error("--yes auto-approves gates and is only allowed with --dry-run."); return 2; }
+    const lc = loadConfig(configPath);
+    const jira = dryRun ? undefined : JiraClient.fromEnv(lc.config.jira.baseUrl);
+    const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(planDir(repo, key));
+    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, repo, dryRun, brief: values.brief, log: (m) => console.log(m) });
+    const p = await planner.plan(key);
+    console.log(`\nResult: ${p.status}${p.reason && p.status !== "previewed" ? ` (${p.reason})` : ""}. Evidence: ${planDir(repo, key)}`);
+    return ["published", "previewed", "waiting-gate"].includes(p.status) ? 0 : 1;
   }
   if (cmd === "run") {
     const dryRun = !!values["dry-run"];

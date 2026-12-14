@@ -7,7 +7,7 @@ export type RiskTier = z.infer<typeof RiskTier>;
 export const StageId = z.enum(["intake", "discovery", "design", "test", "build", "review", "release"]);
 export type StageId = z.infer<typeof StageId>;
 
-export const GateId = z.enum(["spec", "design", "merge", "release"]);
+export const GateId = z.enum(["spec", "design", "merge", "release", "requirements", "epic", "backlog"]);
 export type GateId = z.infer<typeof GateId>;
 
 /** A sensor is a deterministic check that runs after an agent acts. */
@@ -66,6 +66,41 @@ export const RiskRule = z.object({
 });
 export type RiskRule = z.infer<typeof RiskRule>;
 
+/** Planning stages: from an epic to requirements, an enhanced epic and user stories. */
+export const PlanStageId = z.enum(["requirements", "epic", "stories"]);
+export type PlanStageId = z.infer<typeof PlanStageId>;
+
+export const PlanningConfig = z.object({
+  /** Role prompts per planning stage (resolved in the target repo first, then the harness). */
+  prompts: z.object({
+    requirements: z.string().default("prompts/requirements.md"),
+    epic: z.string().default("prompts/epic.md"),
+    stories: z.string().default("prompts/stories.md"),
+  }).default({ requirements: "prompts/requirements.md", epic: "prompts/epic.md", stories: "prompts/stories.md" }),
+  model: z.string().optional(),
+  maxTurns: z.number().int().positive().default(30),
+  /** Gates by risk tier. The backlog gate before anything is written to Jira always applies. */
+  gates: z.record(RiskTier, z.array(z.enum(["requirements", "epic"]))).default({ low: [], medium: ["requirements"], high: ["requirements", "epic"] }),
+  /** Non-functional categories every requirements set must cover. Packs can add to this. */
+  requiredNfrCategories: z.array(z.string()).default(["security", "performance", "availability", "observability"]),
+  storyPointScale: z.array(z.number().int().positive()).default([1, 2, 3, 5, 8, 13]),
+  /** Stories estimated above this must be split. */
+  maxStoryPoints: z.number().int().positive().default(8),
+  maxCriteriaPerStory: z.number().int().positive().default(8),
+  /** Extra words the ambiguity check rejects, on top of the built-in list. */
+  vagueTerms: z.array(z.string()).default([]),
+  storyIssueType: z.string().default("Story"),
+  /** "description": rewrite the epic description (the original is kept at the end). "comment": post it as a comment. */
+  epicUpdate: z.enum(["description", "comment"]).default("description"),
+  /** Also replace the epic summary with the proposed title. */
+  renameEpic: z.boolean().default(false),
+  dependencyLinkType: z.string().default("Blocks"),
+  /** Jira custom field for story points (ids differ per site), e.g. customfield_10016. */
+  storyPointsField: z.string().optional(),
+  labels: z.array(z.string()).default(["agenticrig"]),
+});
+export type PlanningConfig = z.infer<typeof PlanningConfig>;
+
 export const Config = z.object({
   version: z.literal(1),
   project: z.object({
@@ -105,5 +140,6 @@ export const Config = z.object({
   stages: z.array(StageDef).min(1),
   /** Plugin packs (Claude Code plugin folders) loaded into every agent session. */
   packs: z.array(z.string()).default([]),
+  planning: PlanningConfig.default(PlanningConfig.parse({})),
 });
 export type Config = z.infer<typeof Config>;

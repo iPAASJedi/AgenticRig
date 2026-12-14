@@ -19,7 +19,7 @@ export interface JiraOptions {
   fetchImpl?: typeof fetch;
 }
 
-type Adf = { type: string; text?: string; content?: Adf[]; attrs?: Record<string, unknown> };
+export type Adf = { type: string; text?: string; content?: Adf[]; attrs?: Record<string, unknown> };
 
 /** Flatten Atlassian Document Format to plain text, keeping paragraph and list structure. */
 export function adfToText(node: Adf | null | undefined): string {
@@ -114,8 +114,32 @@ export class JiraClient {
     return r.issues.map((i) => ({ key: i.key, summary: i.fields.summary ?? "", status: i.fields.status?.name ?? "" }));
   }
 
-  async addComment(key: string, text: string): Promise<void> {
-    await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: textToAdf(text) });
+  /** The raw ADF description, so an update can keep the original content exactly. */
+  async getDescriptionAdf(key: string): Promise<Adf | null> {
+    const r = await this.req<{ fields: { description?: Adf | null } }>("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=description`);
+    return r.fields.description ?? null;
+  }
+
+  /** Issues whose parent is the given epic. */
+  async children(epicKey: string, maxResults = 50): Promise<{ key: string; summary: string; status: string }[]> {
+    return this.searchIssues(`parent = ${epicKey} ORDER BY created ASC`, maxResults);
+  }
+
+  async createIssue(fields: Record<string, unknown>): Promise<{ id: string; key: string }> {
+    return this.req("POST", "/rest/api/3/issue", { fields });
+  }
+
+  async updateIssue(key: string, fields: Record<string, unknown>, update?: Record<string, unknown>): Promise<void> {
+    await this.req("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields, ...(update ? { update } : {}) });
+  }
+
+  /** "outward blocks inward" for the Blocks type: the dependency is outward, the waiting story inward. */
+  async linkIssues(type: string, outwardKey: string, inwardKey: string): Promise<void> {
+    await this.req("POST", "/rest/api/3/issueLink", { type: { name: type }, outwardIssue: { key: outwardKey }, inwardIssue: { key: inwardKey } });
+  }
+
+  async addComment(key: string, text: string | (Adf & { version: 1 })): Promise<void> {
+    await this.req("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: typeof text === "string" ? textToAdf(text) : text });
   }
 
   /** Move the issue by transition name. Returns false when no transition has that name. */

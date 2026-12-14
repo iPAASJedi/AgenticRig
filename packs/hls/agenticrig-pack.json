@@ -215,5 +215,11 @@
       ],
       "whenSummaryMatches": "\\b(fhir|smart on fhir|us core)\\b"
     }
-  ]
+  ],
+  "planning": {
+    "requiredNfrCategories": [
+      "privacy",
+      "compliance"
+    ]
+  }
 }

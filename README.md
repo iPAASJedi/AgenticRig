@@ -2,7 +2,7 @@
 
 **Agents bring the power. The rig decides where it goes.**
 
-AgenticRig is an Agentic SDLC harness built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It takes a Jira work item from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
+AgenticRig is an Agentic SDLC harness built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
 
 > Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
 
@@ -14,12 +14,40 @@ AgenticRig is an Agentic SDLC harness built on the [Claude Agent SDK](https://co
 | Running rigging | Gates and budgets, tightened or loosened by risk tier |
 | The crew | People at the approval gates |
 
-## How a run works
+## Two lanes
 
 ```
-Jira issue ──> intake ─(spec gate)─> discovery ─> design ─(design gate)─> test ─> build ─> review ──> PR ─(merge: human)
-                                                                                          └─> release ─(release gate)
+Plan:    Jira epic ──> requirements ─(requirements gate)─> epic ─(epic gate)─> stories ─(backlog gate)─> Jira: epic updated, stories created
+Deliver: Jira story ──> intake ─(spec gate)─> discovery ─> design ─(design gate)─> test ─> build ─> review ──> PR ─(merge: human)
+                                                                                                          └─> release ─(release gate)
 ```
+
+The **plan lane** (`agenticrig plan <EPIC>`) shapes work: it generates requirements, enhances the epic and splits it into user stories. The **delivery lane** (`agenticrig run <STORY>`) builds one story. Both use the same rig: scoped agents, checks after every stage with feedback, risk-tiered gates, budgets, the kill switch and a hash-chained audit log.
+
+## The plan lane: requirements, epic and user stories
+
+| Stage | The agent produces | The harness checks before a person sees it |
+| --- | --- | --- |
+| `requirements` | Functional (FR-n) and non-functional (NFR-n) requirements with rationale, fit criterion, MoSCoW priority and source; assumptions; out of scope; open questions | One "shall" per statement; no vague words (fast, user-friendly, as appropriate, TBD, ...); NFR fit criteria have a number or a named standard; ids unique; every required NFR category covered (config plus packs: the HLS pack adds privacy and compliance) |
+| `epic` | Outcome-oriented title, problem, outcome, personas, scope in and out, success metrics with baseline and target, the requirements it carries, risks, dependencies | Every "must" requirement carried; every metric target has a number; scope stated both ways |
+| `stories` | INVEST user stories: named persona, Gherkin acceptance criteria, requirement trace, estimate, priority, dependencies | Named persona, Given/When/Then complete and concrete, estimate on the scale and under the maximum (else split), at most 8 criteria, acyclic dependencies, every must/should requirement and every NFR covered |
+
+- **Planning agents only read.** They get `Read`, `Grep` and `Glob` on the repository and the read-only Jira tools. The harness renders `docs/agenticrig/<EPIC>/requirements.md`, `epic.md` and `stories.md` from their checked output.
+- **Every output is also scanned** for secrets and pack patterns (PHI with the HLS pack) before it can reach Jira.
+- **Gates:** `requirements` at medium and high risk, `epic` at high risk (configurable in `planning.gates`), and `backlog` always, because approving it writes to Jira. Rejecting a gate with a comment sends that stage back with the comment, and everything planned from it becomes stale and needs approval again.
+- **Publishing** after the backlog gate: the epic's description is replaced by the enhanced version with the **original kept at the end** (or posted as a comment with `planning.epicUpdate: comment`), each story is created as a child of the epic, and dependencies become "Blocks" links. Progress is saved after every call, so a failure part-way can be re-run without duplicates. A summary comment with the coverage table goes on the epic.
+- **Traceability:** `.agenticrig/plans/<EPIC>/requirements-trace.csv` maps every requirement to its stories and Jira issues. Each story's acceptance criteria become the delivery spec when it goes through `agenticrig run`, which keeps their ids.
+
+```bash
+agenticrig plan MYHLTH-1                       # plan from the epic in Jira
+agenticrig plan MYHLTH-1 --brief docs/prd.md   # also use a brief, PRD or meeting notes
+agenticrig approve MYHLTH-1 requirements --by product.owner@example.com
+agenticrig approve MYHLTH-1 backlog --by product.owner@example.com
+agenticrig plan MYHLTH-1                       # continue: publish to Jira
+agenticrig plan DEMO-1 --dry-run --yes --repo /path/to/any/git/repo   # offline, with two deliberate mistakes the checks catch
+```
+
+## How a delivery run works
 
 The **orchestrator is ordinary code**, not an LLM. It owns stage order, gates, retries, budgets and the kill switch. For every stage it:
 
@@ -38,7 +66,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 60 tests, no API key needed
+npm run typecheck && npm test # 69 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -69,7 +97,8 @@ Set `ANTHROPIC_API_KEY`, or use a cloud provider: `CLAUDE_CODE_USE_BEDROCK=1`, `
 ## Commands
 
 ```bash
-agenticrig run <KEY> [--repo <path>] [--interactive]   # start or resume a run
+agenticrig plan <EPIC> [--brief <file>] [--interactive] # requirements, epic and stories; publish to Jira
+agenticrig run <KEY> [--repo <path>] [--interactive]   # start or resume a delivery run
 agenticrig approve <KEY> <gate> --by <name> [--reject --comment "..."]
 agenticrig status <KEY>
 agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
@@ -79,7 +108,7 @@ agenticrig doctor                                       # config, model, Jira, G
 
 Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` and `node dist/cli.js ...`.
 
-- **Gates** are `spec`, `design`, `merge` and `release`. By default: low risk has none, medium has `spec`, high has `spec`, `design` and `release`. Without `--interactive`, a gate writes a request under `.agenticrig/runs/<KEY>/gates/` and the run pauses; `approve` records the decision and `run` continues.
+- **Planning gates** are `requirements`, `epic` and `backlog` (requests under `.agenticrig/plans/<EPIC>/gates/`). **Delivery gates** are `spec`, `design`, `merge` and `release`. By default: low risk has none, medium has `spec`, high has `spec`, `design` and `release`. Without `--interactive`, a gate writes a request under `.agenticrig/runs/<KEY>/gates/` and the run pauses; `approve` records the decision and `run` continues.
 - **Separation of duties:** whoever started a high-risk run cannot approve its gates.
 - **Change propagation:** edit `specs/<KEY>.md` and run again. Every downstream stage is marked stale and re-runs, and gates are asked again.
 - `--yes` auto-approves gates and is refused unless `--dry-run` is set.
@@ -96,16 +125,19 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 | `gates` | Which gates apply at each tier |
 | `budgets` | Run budget in USD, attempts per stage, and advisory/warning/critical thresholds (100% stops the run) |
 | `protectedPaths` | Paths no agent may read or write: secrets, `.git`, the harness's own config and run state |
+| `planning` | Plan-lane prompts, gates by tier, required NFR categories, story point scale and maximum, criteria per story, extra vague terms, story issue type, how the epic is updated, dependency link type, story points field, labels |
 | `packs` | Plugin packs loaded into every session |
 
 ## Packs (vertical extensions)
 
-A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths** and **risk rules**. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths**, **risk rules** and **required NFR categories** for planning. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
 
-- `packs/core`: skills for Gherkin acceptance criteria and traceability.
+- `packs/core`: skills for requirements writing (EARS, fit criteria, MoSCoW), user stories (INVEST, splitting patterns), Gherkin acceptance criteria and traceability.
 - `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. It also validates FHIR R4: built-in structural checks before every write and in the test and build stages, with the official HL7 validator or a server's `$validate` as optional deeper layers (`agenticrig validate-fhir` runs the same checks by hand). See [`packs/hls/README.md`](packs/hls/README.md), the HIPAA control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml) and the FHIR check map in [`packs/hls/fhir/checks.yaml`](packs/hls/fhir/checks.yaml). Enable it in `packs:`.
 
 ## Evidence produced per run
+
+Plans keep theirs under `.agenticrig/plans/<EPIC>/`: `state.json`, `audit.jsonl`, `gates/`, `requirements-trace.csv`, and `publish-preview.json` (exactly what would be sent to Jira) in a dry run.
 
 Under `.agenticrig/runs/<KEY>/` in the target repo (git-ignored automatically):
 
@@ -121,19 +153,20 @@ In the repository itself: `specs/<KEY>.md`, and `docs/agenticrig/<KEY>/discovery
 ```
 src/
   cli.ts, doctor.ts
-  orchestrator/   orchestrator.ts (state machine), risk.ts, prompt.ts, state.ts
+  orchestrator/   orchestrator.ts (delivery state machine), risk.ts, prompt.ts, state.ts
+  planning/       planner.ts (plan lane), quality.ts (requirement, epic and INVEST checks), render.ts, publish.ts, types.ts, dryRun.ts
   agents/         runner.ts (Agent SDK session per stage), dryRun.ts (offline runner), outputs.ts (structured outputs)
   guards/         policy.ts (pure guard), hooks.ts (PreToolUse, PostToolUse, PermissionDenied)
   sensors/        runner.ts (command and built-in sensors), patterns.ts (secrets and pack patterns)
   fhir/           validate.ts (built-in R4 checks), external.ts ($validate, HL7 validator), r4.ts, cli.ts
   gates/          gates.ts (file, interactive, dry-run auto-approve)
   evidence/       audit.ts (hash chain), traceability.ts
-  integrations/   jira/ (REST client + read-only MCP tools), github/ (branch, commit, push, PR)
+  integrations/   jira/ (REST client, Markdown to ADF, read-only MCP tools), github/ (branch, commit, push, PR)
   budget/         budget.ts
-prompts/          one role prompt per stage
+prompts/          one role prompt per stage, delivery and planning
 packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
-test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, orchestrator end to end)
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)
 ```
 
 ## Security notes

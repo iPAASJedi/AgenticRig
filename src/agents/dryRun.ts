@@ -69,6 +69,8 @@ export class DryRunRunner implements AgentRunner {
       case "release":
         this.write(req, `docs/agenticrig/${k}/release-notes.md`, `# Release notes for ${k}\n\nDry run.\n`, denials);
         return { ...base, structured: { summary: "Release notes drafted (dry run)." } };
+      default:
+        return { ...base, structured: { summary: `Nothing to do for ${req.stage.id} (dry run).` } };
     }
   }
 }

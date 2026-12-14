@@ -1,0 +1,354 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import { allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
+import type { PlanStageId } from "../config/schema.js";
+import type { AgentRunner } from "../agents/runner.js";
+import { AuditLog } from "../evidence/audit.js";
+import type { GateService } from "../gates/gates.js";
+import type { StagePolicy } from "../guards/policy.js";
+import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
+import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
+import { feedbackPrompt } from "../orchestrator/prompt.js";
+import { ruleTier } from "../orchestrator/risk.js";
+import { ensureHarnessDir, killed } from "../orchestrator/state.js";
+import { Budget } from "../budget/budget.js";
+import { SECRET_SENSOR, formatHits, scanText } from "../sensors/patterns.js";
+import type { SensorResult } from "../sensors/runner.js";
+import { currentUser } from "../util/exec.js";
+import { publishPlan, publishPlanPayloads } from "./publish.js";
+import { checkEpic, checkRequirements, checkStories } from "./quality.js";
+import { epicMarkdown, requirementsMarkdown, requirementsTraceCsv, storiesMarkdown } from "./render.js";
+import { GATE_AFTER, PLAN_STAGES, loadPlan, planDir, planDocs, savePlan, type PlanGateId, type PlanState } from "./state.js";
+import { PLAN_OUTPUT_SCHEMAS, type EpicOutput, type RequirementsOutput, type StoriesOutput } from "./types.js";
+
+export interface PlannerDeps {
+  runner: AgentRunner;
+  gate: GateService;
+  jira?: JiraClient;
+  repo: string;
+  dryRun: boolean;
+  /** Optional brief (PRD, meeting notes) to plan from, in addition to the epic. */
+  brief?: string;
+  log: (msg: string) => void;
+}
+
+const DESCRIPTIONS: Record<PlanStageId, string> = {
+  requirements: "Generate functional and non-functional requirements for this epic from the epic, the brief, linked issues and the code.",
+  epic: "Enhance the epic: problem, outcome, personas, scope, measurable success metrics, the requirements it carries, risks and dependencies.",
+  stories: "Split the epic into INVEST user stories with Gherkin acceptance criteria, estimates and dependencies, covering every requirement.",
+};
+
+/** Planning agents only read. The harness renders documents and writes to Jira after approval. */
+const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
+const MAX_BRIEF_CHARS = 60_000;
+
+/**
+ * Planning lane: epic -> requirements -> enhanced epic -> user stories -> backlog in Jira.
+ * Same rig as delivery: scoped agents, deterministic checks with feedback, risk-tiered gates,
+ * budgets, kill switch and a hash-chained audit log.
+ */
+export class Planner {
+  private readonly cfg;
+  private audit!: AuditLog;
+  private budget!: Budget;
+
+  constructor(private readonly lc: LoadedConfig, private readonly d: PlannerDeps) {
+    this.cfg = lc.config;
+  }
+
+  private async epic(key: string): Promise<WorkItem> {
+    if (this.d.jira && !this.d.dryRun) return this.d.jira.getIssue(key);
+    const local = join(this.d.repo, ".agenticrig", "issues", `${key}.json`);
+    if (existsSync(local)) return JSON.parse(readFileSync(local, "utf8")) as WorkItem;
+    return { key, summary: "Dry-run epic: let people choose how they are notified", description: "People miss updates because every notification goes by email. Let them choose channels and quiet hours.", issueType: "Epic", status: "To Do", labels: [], components: [], url: `local:${key}` };
+  }
+
+  private briefText(path?: string): string {
+    if (!path) return "";
+    const abs = isAbsolute(path) ? path : join(this.d.repo, path);
+    if (!existsSync(abs)) throw new Error(`Brief not found: ${abs}`);
+    const t = readFileSync(abs, "utf8");
+    return t.length > MAX_BRIEF_CHARS ? `${t.slice(0, MAX_BRIEF_CHARS)}\n\n[brief truncated at ${MAX_BRIEF_CHARS} characters]` : t;
+  }
+
+  private policy(stage: PlanStageId): StagePolicy {
+    return {
+      stage, cwd: this.d.repo, writeScope: [], bashAllow: [],
+      protectedPaths: allProtectedPaths(this.lc), contentSensors: [], contentValidators: [],
+    };
+  }
+
+  private prompt(stage: PlanStageId, item: WorkItem, s: PlanState, children: { key: string; summary: string }[], brief: string): string {
+    const p = this.cfg.planning;
+    const o = s.outputs;
+    const lines = [
+      `# Epic ${item.key}: ${item.summary}`,
+      `Type: ${item.issueType} | Status: ${item.status || "n/a"} | Risk tier: ${s.tier} | Link: ${item.url}`,
+      item.labels.length ? `Labels: ${item.labels.join(", ")}` : "",
+      "", "## Epic description", item.description || "(no description)",
+      brief ? `\n## Brief (${s.brief})\n${brief}` : "",
+      children.length ? `\n## Issues already under this epic (do not duplicate them)\n${children.map((c) => `- ${c.key}: ${c.summary}`).join("\n")}` : "",
+      "", `## Your stage: ${stage}`, DESCRIPTIONS[stage],
+      "", "## Rules the harness checks",
+      stage === "requirements" ? `- Required NFR categories: ${p.requiredNfrCategories.join(", ")}` : "",
+      stage === "requirements" ? "- Ids FR-n and NFR-n; one \"shall\" per statement; NFR fit criteria need a number with a unit or a named standard; no vague words." : "",
+      stage === "epic" ? "- Every \"must\" requirement is listed in requirementIds; each success metric target has a number; scope in and out are both stated." : "",
+      stage === "stories" ? `- Story point scale: ${p.storyPointScale.join(", ")}; split anything above ${p.maxStoryPoints}. At most ${p.maxCriteriaPerStory} acceptance criteria per story.` : "",
+      stage === "stories" ? "- Name the persona; Given/When/Then all filled in; dependencies acyclic; every must/should requirement and every NFR covered by a story." : "",
+      "- You can only read. Return everything in the structured output; the harness writes the documents and Jira issues after human approval.",
+      "- Never put real personal or patient data in any field. Use synthetic examples.",
+      o.requirements && stage !== "requirements" ? `\n## Approved requirements (JSON)\n${JSON.stringify(o.requirements.requirements)}` : "",
+      o.epic && stage === "stories" ? `\n## Approved epic (JSON)\n${JSON.stringify(o.epic)}` : "",
+    ];
+    const fb = s.stages[stage]?.feedback;
+    if (fb) lines.push("", "## Reviewer feedback from the last gate", fb, "", "Previous output for reference:", JSON.stringify(o[stage] ?? {}));
+    return lines.filter((l, i, arr) => l !== "" || arr[i - 1] !== "").join("\n");
+  }
+
+  /** Quality checks plus secret and pack pattern scans (e.g. PHI) on everything the stage returned. */
+  private check(stage: PlanStageId, out: unknown, s: PlanState): SensorResult[] {
+    const p = this.cfg.planning;
+    const problems =
+      stage === "requirements" ? checkRequirements(out as RequirementsOutput, p)
+      : stage === "epic" ? checkEpic(out as EpicOutput, s.outputs.requirements?.requirements ?? [])
+      : checkStories(out as StoriesOutput, s.outputs.requirements?.requirements ?? [], p);
+    const sensors = [SECRET_SENSOR, ...this.lc.packs.flatMap((pk) => pk.patternSensors)].map((x) => ({ ...x, fileGlobs: ["**/*"] }));
+    const hits = scanText(JSON.stringify(out ?? {}, null, 1), `${stage}-output.json`, sensors);
+    return [
+      { name: `${stage}-quality`, ok: problems.length === 0, optional: false, details: problems.map((x) => `- ${x}`).join("\n") },
+      { name: "content-scan", ok: hits.length === 0, optional: false, details: hits.length ? `Remove these from the output (planning artifacts go into Jira):\n${formatHits(hits, "output")}` : "" },
+    ];
+  }
+
+  private write(rel: string, text: string): void {
+    const abs = join(this.d.repo, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, text);
+  }
+
+  private render(s: PlanState, item: WorkItem): string[] {
+    const docs = planDocs(s.epicKey);
+    const { requirements: r, epic: e, stories: st } = s.outputs;
+    const written: string[] = [];
+    if (r) { this.write(docs.requirements, requirementsMarkdown(s.epicKey, item.summary, r)); written.push(docs.requirements); }
+    if (r && e) { this.write(docs.epic, epicMarkdown(s.epicKey, e, r.requirements)); written.push(docs.epic); }
+    if (r && st) {
+      this.write(docs.stories, storiesMarkdown(s.epicKey, st, r.requirements, s.published.stories));
+      writeFileSync(join(planDir(this.d.repo, s.epicKey), "requirements-trace.csv"), requirementsTraceCsv(r.requirements, st.stories, s.published.stories));
+      written.push(docs.stories);
+    }
+    return written;
+  }
+
+  async plan(epicKey: string): Promise<PlanState> {
+    const repo = this.d.repo;
+    ensureHarnessDir(repo);
+    const dir = planDir(repo, epicKey);
+    mkdirSync(dir, { recursive: true });
+    this.audit = new AuditLog(join(dir, "audit.jsonl"));
+    const item = await this.epic(epicKey);
+    let s = loadPlan(repo, epicKey);
+    if (!s) {
+      const { tier, reasons } = ruleTier(item, this.cfg.risk);
+      const now = new Date().toISOString();
+      s = {
+        planId: `${epicKey}-plan-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}`, epicKey, requestedBy: currentUser(repo), status: "running",
+        tier, tierReasons: reasons, brief: this.d.brief, stages: {}, gates: {}, outputs: {}, costUsd: 0,
+        published: { stories: {}, links: [] }, startedAt: now, updatedAt: now,
+      };
+      this.audit.write({ type: "plan.start", runId: s.planId, epic: epicKey, tier, tierReasons: reasons, dryRun: this.d.dryRun, brief: this.d.brief });
+    } else if (this.d.brief && this.d.brief !== s.brief) {
+      // A new brief changes the inputs: everything is re-planned (and re-approved).
+      s.brief = this.d.brief;
+      for (const st of PLAN_STAGES) if (s.stages[st]?.status === "passed") s.stages[st]!.status = "stale";
+      s.gates = {};
+      this.resetGates();
+    }
+    if (s.status === "published") { this.d.log(`Plan for ${epicKey} is already published. Delete ${dir} to plan again.`); return s; }
+    s.status = "running";
+    this.budget = new Budget(this.cfg.budgets.runUsd, this.cfg.budgets.consumptionTiers);
+    this.budget.add(s.costUsd);
+    this.d.log(`Plan ${s.planId} | ${item.key}: ${item.summary} | tier ${s.tier}${this.d.dryRun ? " | DRY RUN" : ""}`);
+
+    const brief = this.briefText(s.brief);
+    const children = this.d.jira && !this.d.dryRun ? await this.d.jira.children(epicKey).catch(() => []) : [];
+    const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira) } : {};
+
+    for (const stage of PLAN_STAGES) {
+      if (s.stages[stage]?.status !== "passed") {
+        if (killed(repo, epicKey)) return this.stop(s, "killed", "Kill switch is set.");
+        if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Budget exhausted.");
+        const ok = await this.runStage(stage, s, item, children, brief, mcpServers);
+        savePlan(repo, s);
+        if (!ok) {
+          const after = s.status as PlanState["status"]; // runStage may have stopped the plan
+          if (after === "killed" || after === "budget-stopped") return this.finish(s);
+          return this.escalate(s, stage);
+        }
+        const docs = this.render(s, item);
+        this.audit.write({ type: "plan.rendered", runId: s.planId, stage, docs });
+      }
+      if (!(await this.checkGate(stage, s, item))) return this.finish(s);
+    }
+
+    const projectKey = this.cfg.jira.projectKey ?? epicKey.split("-")[0];
+    if (this.d.dryRun || !this.d.jira) {
+      const preview = join(dir, "publish-preview.json");
+      writeFileSync(preview, JSON.stringify(publishPlanPayloads(s, this.cfg.planning, projectKey), null, 2));
+      s.status = "previewed";
+      s.reason = `Not written to Jira (${this.d.dryRun ? "dry run" : "no Jira connection"}). Payloads: ${preview}`;
+      this.d.log(`Backlog approved. ${s.reason}`);
+      this.audit.write({ type: "plan.previewed", runId: s.planId, path: preview });
+      return this.finish(s);
+    }
+    this.d.log(`Publishing to Jira project ${projectKey}:`);
+    this.audit.write({ type: "plan.publish.start", runId: s.planId, project: projectKey });
+    try {
+      await publishPlan(this.d.jira, s, this.cfg.planning, projectKey, () => savePlan(repo, s!), this.d.log);
+    } catch (e) {
+      this.audit.write({ type: "plan.publish.failed", runId: s.planId, error: String(e), published: s.published.stories });
+      s.status = "escalated";
+      s.reason = `Publishing stopped part-way: ${e instanceof Error ? e.message : e}. Progress is saved; fix the cause and run plan again to finish without duplicates.`;
+      this.d.log(`ESCALATED: ${s.reason}`);
+      return this.finish(s);
+    }
+    this.render(s, item);
+    s.status = "published";
+    this.audit.write({ type: "plan.published", runId: s.planId, stories: s.published.stories, links: s.published.links, costUsd: s.costUsd });
+    this.d.log(`Published ${Object.keys(s.published.stories).length} stories under ${epicKey}. Each one can now go through: agenticrig run <STORY-KEY>`);
+    return this.finish(s);
+  }
+
+  private async runStage(stage: PlanStageId, s: PlanState, item: WorkItem, children: { key: string; summary: string }[], brief: string, mcpServers: Record<string, McpServerConfig>): Promise<boolean> {
+    const st = (s.stages[stage] ??= { status: "pending", attempts: 0, costUsd: 0 });
+    const p = this.cfg.planning;
+    const role = readFileSync(resolveAsset(this.lc.root, p.prompts[stage]), "utf8");
+    const policy = this.policy(stage);
+    let prompt = this.prompt(stage, item, s, children, brief);
+    let resume: string | undefined;
+    st.attempts = 0;
+    this.d.log(`- ${stage}: started (read-only)`);
+    for (let attempt = 1; attempt <= this.cfg.budgets.maxAttemptsPerStage; attempt++) {
+      if (killed(this.d.repo, s.epicKey)) { s.status = "killed"; s.reason = "Kill switch is set."; return false; }
+      st.attempts = attempt;
+      this.audit.write({ type: "stage.attempt", runId: s.planId, stage, attempt });
+      const res = await this.d.runner.run({
+        runId: s.planId, stage: { id: stage, tools: READ_ONLY_TOOLS, maxTurns: p.maxTurns }, role, prompt, cwd: this.d.repo,
+        model: p.model ?? this.cfg.models.default, maxBudgetUsd: Math.max(0.01, this.budget.remainingUsd()),
+        policy, audit: this.audit, outputSchema: PLAN_OUTPUT_SCHEMAS[stage], resumeSessionId: resume,
+        extraAllowedTools: Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [], mcpServers, pluginPaths: this.lc.packPaths, abort: new AbortController(),
+      });
+      st.costUsd += res.costUsd;
+      s.costUsd += res.costUsd;
+      st.sessionId = res.sessionId;
+      st.denials = [...(st.denials ?? []), ...res.denials];
+      this.budget.add(res.costUsd);
+      if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Budget exhausted."; return false; }
+      const results = res.ok ? this.check(stage, res.structured, s) : [];
+      st.sensors = results;
+      const ok = res.ok && results.every((r) => r.ok);
+      this.audit.write({ type: "stage.sensors", runId: s.planId, stage, attempt, ok, results: results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
+      if (ok) {
+        (s.outputs as Record<string, unknown>)[stage] = res.structured;
+        st.status = "passed";
+        st.summary = (res.structured as { summary?: string }).summary;
+        st.feedback = undefined;
+        this.d.log(`  ${stage}: passed on attempt ${attempt} ($${st.costUsd.toFixed(2)})`);
+        return true;
+      }
+      const failing = results.filter((r) => !r.ok);
+      this.d.log(`  attempt ${attempt}: not done${res.error ? ` (agent: ${res.error})` : ""}${failing.length ? `: ${failing[0].details.split("\n")[0].replace(/^- /, "")}${failing.flatMap((f) => f.details.split("\n")).length > 1 ? " ..." : ""}` : ""}`);
+      prompt = feedbackPrompt(failing.map((r) => `## Check failed: ${r.name}\n${r.details}`).join("\n\n") + (res.error ? `\n\nAgent session ended with: ${res.error}` : ""), res.denials);
+      resume = res.sessionId;
+    }
+    st.status = "failed";
+    return false;
+  }
+
+  private gateApplies(gate: PlanGateId, s: PlanState): boolean {
+    return gate === "backlog" || (this.cfg.planning.gates[s.tier] ?? []).includes(gate);
+  }
+
+  private resetGates(): void {
+    for (const st of PLAN_STAGES) this.d.gate.reset?.(GATE_AFTER[st]);
+  }
+
+  private gateSummary(gate: PlanGateId, s: PlanState, item: WorkItem): { summary: string; evidence: string[] } {
+    const { requirements: r, epic: e, stories: st } = s.outputs;
+    const docs = planDocs(s.epicKey);
+    const head = `${item.key}: ${item.summary} (risk ${s.tier})`;
+    if (gate === "requirements") {
+      const fr = r!.requirements.filter((x) => x.type === "functional").length;
+      return {
+        summary: [head, `${fr} functional and ${r!.requirements.length - fr} non-functional requirements. All checks passed.`,
+          r!.questions.length ? `Open questions:\n${r!.questions.map((q) => `  - ${q}`).join("\n")}` : "No open questions."].join("\n"),
+        evidence: [docs.requirements],
+      };
+    }
+    if (gate === "epic") return { summary: [head, `Proposed title: ${e!.title}`, `Outcome: ${e!.outcome}`, `Metrics: ${e!.successMetrics.map((m) => `${m.metric} -> ${m.target}`).join("; ")}`].join("\n"), evidence: [docs.epic] };
+    const pts = st!.stories.reduce((n, x) => n + x.estimate, 0);
+    const p = this.cfg.planning;
+    return {
+      summary: [head, `${st!.stories.length} stories, ${pts} points, every must/should requirement and NFR covered.`,
+        `Approving writes to Jira: ${p.epicUpdate === "description" ? `update the description of ${s.epicKey} (original kept at the end)` : `comment on ${s.epicKey}`}, create ${st!.stories.length} ${p.storyIssueType} issues under it, add ${st!.stories.reduce((n, x) => n + x.dependsOn.length, 0)} "${p.dependencyLinkType}" links.`].join("\n"),
+      evidence: [docs.requirements, docs.epic, docs.stories],
+    };
+  }
+
+  /** Returns false when the plan must pause or stop at this stage's gate. */
+  private async checkGate(stage: PlanStageId, s: PlanState, item: WorkItem): Promise<boolean> {
+    const gate = GATE_AFTER[stage];
+    if (!this.gateApplies(gate, s) || s.gates[gate]?.status === "approved") return true;
+    const { summary, evidence } = this.gateSummary(gate, s, item);
+    const decision = await this.d.gate.request({ issueKey: s.epicKey, gate, tier: s.tier, summary, evidence: [...evidence, `.agenticrig/plans/${s.epicKey}/audit.jsonl`] });
+    this.audit.write({ type: "gate", runId: s.planId, gate, status: decision.status, by: decision.by, comment: decision.comment });
+    if (decision.status === "approved") {
+      s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
+      this.d.log(`  gate ${gate}: approved by ${decision.by}`);
+      return true;
+    }
+    if (decision.status === "rejected") {
+      s.gates[gate] = { status: "rejected", by: decision.by, at: decision.at, comment: decision.comment };
+      s.stages[stage] = { ...(s.stages[stage] ?? { attempts: 0, costUsd: 0 }), status: "pending", feedback: decision.comment };
+      // Everything planned from this stage's output is stale and must be re-approved.
+      for (const later of PLAN_STAGES.slice(PLAN_STAGES.indexOf(stage) + 1)) {
+        if (s.stages[later]?.status === "passed") s.stages[later]!.status = "stale";
+        delete s.gates[GATE_AFTER[later]];
+        this.d.gate.reset?.(GATE_AFTER[later]);
+      }
+      this.d.gate.reset?.(gate);
+      s.status = "changes-requested";
+      s.reason = `Gate "${gate}" rejected by ${decision.by}: ${decision.comment ?? ""}. Run plan again to rework ${stage}.`;
+      this.d.log(`  ${s.reason}`);
+      return false;
+    }
+    s.gates[gate] = { status: "pending" };
+    s.status = "waiting-gate";
+    s.reason = `Waiting for gate "${gate}". Review ${evidence.join(", ")}, then: agenticrig approve ${s.epicKey} ${gate} --by <name>`;
+    this.d.log(`  ${s.reason}`);
+    return false;
+  }
+
+  private escalate(s: PlanState, stage: PlanStageId): PlanState {
+    const st = s.stages[stage];
+    s.status = "escalated";
+    s.reason = `Stage "${stage}" did not pass after ${st?.attempts} attempt(s): ${st?.sensors?.filter((r) => !r.ok).map((r) => r.details.split("\n")[0].replace(/^- /, "")).join("; ") || "agent did not finish"}`;
+    this.d.log(`ESCALATED: ${s.reason}`);
+    this.audit.write({ type: "plan.escalated", runId: s.planId, stage, reason: s.reason });
+    return this.finish(s);
+  }
+
+  private stop(s: PlanState, status: "killed" | "budget-stopped", reason: string): PlanState {
+    s.status = status;
+    s.reason = reason;
+    this.d.log(`STOPPED: ${reason}`);
+    this.audit.write({ type: `plan.${status}`, runId: s.planId, reason });
+    return this.finish(s);
+  }
+
+  private finish(s: PlanState): PlanState {
+    savePlan(this.d.repo, s);
+    return s;
+  }
+}

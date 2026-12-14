@@ -1,12 +1,18 @@
 import { query, type McpServerConfig, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { StageDef } from "../config/schema.js";
 import type { AuditLog } from "../evidence/audit.js";
 import { buildHooks } from "../guards/hooks.js";
 import type { StagePolicy } from "../guards/policy.js";
 
+/** What the runner needs to know about a stage: delivery stages and planning stages both fit. */
+export interface RunnableStage {
+  id: string;
+  tools: string[];
+  maxTurns: number;
+}
+
 export interface StageRequest {
   runId: string;
-  stage: StageDef;
+  stage: RunnableStage;
   /** Role instructions from the stage's prompt file, appended to the system prompt. */
   role: string;
   /** The task for this attempt (first attempt) or the sensor feedback (retries). */

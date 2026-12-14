@@ -9,6 +9,7 @@ Write the spec to the path given in your task. Use this structure:
 5. **Open questions**: anything the work item does not answer.
 
 Rules:
+- If the work item already has acceptance criteria (for example a story planned by `agenticrig plan`), keep their ids and wording. Add missing failure paths with new ids rather than renumbering.
 - Never guess a business rule. If the work item is silent, it is an open question.
 - Use only what the work item, linked issues and the repository say. You may read Jira with the jira tools when they are available.
 - Set the risk tier from impact, not effort: high when a mistake could harm people, money, security, privacy or compliance; low for docs and internal tooling; medium otherwise.
