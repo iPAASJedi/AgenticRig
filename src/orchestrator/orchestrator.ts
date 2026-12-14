@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allContentValidators, allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
+import { allContentValidators, allProtectedPaths, resolveAsset, rolePrompt, type LoadedConfig } from "../config/load.js";
 import type { GateId, StageDef, StageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
@@ -109,7 +109,7 @@ export class Orchestrator {
   }
 
   private role(st: StageDef): string {
-    return readFileSync(resolveAsset(this.lc.root, st.prompt), "utf8");
+    return rolePrompt(this.lc, st.prompt);
   }
 
   private onBudget(level: BudgetLevel, s: RunState): void {
@@ -287,7 +287,7 @@ export class Orchestrator {
         const pr = await this.d.github.openPullRequest({
           head: s.branch, base: this.cfg.project.defaultBranch, draft: this.cfg.github.draftPullRequests,
           title: `${s.issueKey}: ${item.summary}`,
-          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
+          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
         });
         s.pullRequestUrl = pr.url;
         this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : `  Push done. Open the pull request here: ${pr.url}`);

@@ -24,6 +24,25 @@ Deliver: Jira story ──> intake ─(spec gate)─> discovery ─> design ─(
 
 The **plan lane** (`agenticrig plan <EPIC>`) shapes work: it generates requirements, enhances the epic and splits it into user stories. The **delivery lane** (`agenticrig run <STORY>`) builds one story. Both use the same rig: scoped agents, checks after every stage with feedback, risk-tiered gates, budgets, the kill switch and a hash-chained audit log.
 
+## The specialists
+
+Every stage is played by a specialist with its own role prompt in `prompts/`, behind one shared set of operating principles (`prompts/common.md`: the harness enforces your limits, the structured output is what counts, evidence over assertion, do not guess, stay in your lane, synthetic data only).
+
+| Lane | Stage | Specialist | Hands over |
+| --- | --- | --- | --- |
+| Plan | requirements | Senior requirements engineer (ISO/IEC/IEEE 29148, EARS) | FR and NFR set with fit criteria, assumptions, questions |
+| Plan | epic | Senior product manager | Outcome, personas, scope in and out, leading and lagging metrics, risks |
+| Plan | stories | Agile product owner and coach | Vertical-slice INVEST stories with Gherkin criteria and dependencies |
+| Deliver | intake | Senior business analyst and BDD practitioner | Spec with AC ids, risk tier, questions |
+| Deliver | discovery | Legacy modernisation specialist | Map, existing rules with confidence, golden cases, consumers, test landscape |
+| Deliver | design | Principal software architect | Blueprint, AC trace, narrow file plan, ADRs |
+| Deliver | test | Senior test engineer (test-first) | Tests that fail for the right reason, parity tests |
+| Deliver | build | Senior software engineer | Code inside the plan that passes the tests it cannot edit |
+| Deliver | review | Staff engineer, independent review | Per-criterion coverage, graded findings, merge verdict |
+| Deliver | release | Release and change manager (SRE) | Change record, deployment, verification, monitoring, rollback |
+
+A test keeps each prompt in step with its stage's structured output: if a schema gains a field the prompt does not mention, the build fails. Review and release get the run's facts (approvals, commit, branch, stage summaries) in their task, because run state is protected from agents.
+
 ## The plan lane: requirements, epic and user stories
 
 | Stage | The agent produces | The harness checks before a person sees it |
@@ -67,7 +86,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 74 tests, no API key needed
+npm run typecheck && npm test # 77 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -126,6 +145,7 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 | `gates` | Which gates apply at each tier |
 | `budgets` | Run budget in USD, attempts per stage, and advisory/warning/critical thresholds (100% stops the run) |
 | `protectedPaths` | Paths no agent may read or write: secrets, `.git`, the harness's own config and run state |
+| `project.promptPreamble` | Shared operating principles (`prompts/common.md`) put in front of every role prompt |
 | `planning` | Plan-lane prompts, gates by tier, required NFR categories, story point scale and maximum, criteria per story, extra vague terms, story issue type, how the epic is updated, dependency link type, story points field, labels |
 | `packs` | Plugin packs loaded into every session |
 
@@ -164,7 +184,7 @@ src/
   evidence/       audit.ts (hash chain), traceability.ts
   integrations/   jira/ (REST client, Markdown to ADF, read-only MCP tools), github/ (branch, commit, push, PR)
   budget/         budget.ts
-prompts/          one role prompt per stage, delivery and planning
+prompts/          common.md (shared operating principles) and one specialist role prompt per stage, delivery and planning
 packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
 test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)

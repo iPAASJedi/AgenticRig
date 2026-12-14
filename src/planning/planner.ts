@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
+import { allProtectedPaths, rolePrompt, type LoadedConfig } from "../config/load.js";
 import type { PlanStageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { AuditLog } from "../evidence/audit.js";
@@ -223,7 +223,7 @@ export class Planner {
   private async runStage(stage: PlanStageId, s: PlanState, item: WorkItem, children: { key: string; summary: string }[], brief: string, mcpServers: Record<string, McpServerConfig>): Promise<boolean> {
     const st = (s.stages[stage] ??= { status: "pending", attempts: 0, costUsd: 0 });
     const p = this.cfg.planning;
-    const role = readFileSync(resolveAsset(this.lc.root, p.prompts[stage]), "utf8");
+    const role = rolePrompt(this.lc, p.prompts[stage]);
     const policy = this.policy(stage);
     let prompt = this.prompt(stage, item, s, children, brief);
     let resume: string | undefined;

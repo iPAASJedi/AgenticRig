@@ -109,5 +109,13 @@ export function allProtectedPaths(lc: LoadedConfig): string[] {
   return [...lc.config.protectedPaths, ...lc.packs.flatMap((p) => p.protectedPaths)];
 }
 
+/** A stage's role prompt with the shared operating principles in front of it. */
+export function rolePrompt(lc: LoadedConfig, path: string): string {
+  const role = readFileSync(resolveAsset(lc.root, path), "utf8");
+  const pre = lc.config.project.promptPreamble;
+  const prePath = pre ? resolveAsset(lc.root, pre) : "";
+  return prePath && existsSync(prePath) ? `${readFileSync(prePath, "utf8").trim()}\n\n---\n\n${role}` : role;
+}
+
 /** Content validators enabled by any pack. */
 export const allContentValidators = (lc: LoadedConfig): string[] => [...new Set(lc.packs.flatMap((p) => p.contentValidators))];

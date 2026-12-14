@@ -10,6 +10,7 @@ project:
   defaultBranch: main
   testCommand: npm test
   # lintCommand: npm run lint
+  promptPreamble: prompts/common.md   # operating principles prepended to every role prompt
 
 jira:
   baseUrl: https://agenticjedi1.atlassian.net   # override with JIRA_BASE_URL

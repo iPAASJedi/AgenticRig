@@ -12,6 +12,23 @@ export function artifactPaths(key: string) {
   };
 }
 
+/** Facts from the run's evidence that agents cannot read themselves (run state is a protected path). */
+function runFacts(stage: StageDef, s: RunState): string[] {
+  if (!["review", "release"].includes(stage.id)) return [];
+  const gates = Object.entries(s.gates).filter(([, g]) => g?.status === "approved").map(([id, g]) => `${id} by ${g!.by} at ${g!.at}`);
+  const summaries = Object.entries(s.stages).filter(([id, st]) => id !== stage.id && st?.status === "passed" && st.summary).map(([id, st]) => `- ${id}: ${st!.summary}`);
+  return [
+    "## Run facts",
+    `- Run: ${s.runId} | risk tier ${s.tier}${s.tierReasons.length ? ` (${s.tierReasons.join("; ")})` : ""}`,
+    `- Base: ${s.baseRef} | branch: ${s.branch || "n/a"}${s.commit ? ` | commit: ${s.commit}` : ""}${s.pullRequestUrl ? ` | PR: ${s.pullRequestUrl}` : ""}`,
+    `- Approvals so far: ${gates.length ? gates.join("; ") : "none"}`,
+    ...(stage.id === "review" ? [`- Changes on this branch: git diff ${s.baseRef}...HEAD and git log ${s.baseRef}..HEAD`] : []),
+    ...(stage.id === "release" && s.criteria.length ? [`- Review coverage: ${s.criteria.map((c) => `${c.id} ${c.covered ? "covered" : "NOT covered"}`).join(", ")}`] : []),
+    ...(summaries.length ? ["- Stage summaries:", ...summaries] : []),
+    "",
+  ];
+}
+
 /** First-attempt task prompt for a stage. Facts only; behaviour lives in the stage's role prompt. */
 export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, writeScope: string[]): string {
   const a = artifactPaths(item.key);
@@ -33,6 +50,7 @@ export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, wri
     state.filePlan.length ? `- Agreed file plan: ${state.filePlan.join(", ")}` : "",
     state.criteria.length ? `- Acceptance criteria: ${state.criteria.map((c) => `${c.id} ${c.criterion}`).join("; ")}` : "",
     "",
+    ...runFacts(stage, state),
     "## Limits the harness enforces",
     writeScope.length ? `- You may write only to: ${writeScope.join(", ")}` : "- This stage is read-only.",
     stage.bashAllow.length ? `- Shell commands allowed: ${stage.bashAllow.join(", ")}` : "- No shell commands.",

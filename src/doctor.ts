@@ -21,6 +21,9 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       if (!existsSync(resolveAsset(lc.root, st.prompt))) fail(`prompt for ${st.id} missing: ${st.prompt}`);
       for (const n of st.sensors) if (!lc.config.sensors[n]) fail(`stage ${st.id} uses unknown sensor "${n}"`);
     }
+    const pre = lc.config.project.promptPreamble;
+    if (pre && !existsSync(resolveAsset(lc.root, pre))) fail(`prompt preamble missing: ${pre}`);
+    else if (pre) ok(`prompt preamble: ${pre}`);
     for (const [stage, prompt] of Object.entries(lc.config.planning.prompts)) if (!existsSync(resolveAsset(lc.root, prompt))) fail(`planning prompt for ${stage} missing: ${prompt}`);
     ok(`planning: NFR categories ${lc.config.planning.requiredNfrCategories.join(", ")}; stories up to ${lc.config.planning.maxStoryPoints} points; published as ${lc.config.planning.storyIssueType}`);
   } catch (e) {

@@ -108,6 +108,8 @@ export const Config = z.object({
     defaultBranch: z.string().default("main"),
     testCommand: z.string().default("npm test"),
     lintCommand: z.string().optional(),
+    /** Operating principles prepended to every role prompt, delivery and planning. */
+    promptPreamble: z.string().default("prompts/common.md"),
   }),
   jira: z.object({
     baseUrl: z.string().url(),
