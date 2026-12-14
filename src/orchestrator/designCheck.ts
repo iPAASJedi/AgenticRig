@@ -17,6 +17,8 @@ export interface DesignCheckInput {
   protectedPaths: string[];
   /** The test stage's write scope: the build stage must not get these. */
   testScope: string[];
+  /** Agent guidance and pipeline configuration no agent may change. */
+  readOnlyPaths?: string[];
 }
 
 /** Criterion ids in the spec file: people may have edited it since intake, and it is what the gates approved. */
@@ -55,6 +57,8 @@ export function checkDesign(out: DesignOutput | undefined, c: DesignCheckInput):
     if (f.startsWith("/") || /(^|\/)\.\.(\/|$)/.test(f) || f.includes("\\")) { p.push(`"${f}" is not a repo-relative path.`); continue; }
     if (tooBroad(f)) p.push(`"${f}" is too broad. Use exact files, or a glob for a new directory at least two levels deep (e.g. src/notifications/**).`);
     if (picomatch.isMatch(f, c.protectedPaths, opts) || c.protectedPaths.some((g) => picomatch.isMatch(g.replace(/\*+/g, "x"), f, opts))) p.push(`"${f}" is or covers a protected path; the harness will refuse it. Take it out and explain why it is needed under openQuestions.`);
+    const ro = c.readOnlyPaths ?? [];
+    if (ro.length && (picomatch.isMatch(f, ro, opts) || ro.some((g) => picomatch.isMatch(g.replace(/\*\*\//g, "").replace(/\*/g, "x"), f, opts)))) p.push(`"${f}" is agent guidance or pipeline configuration (CLAUDE.md, prompts, packs, .claude, CI), which no agent may change. Remove it and raise the change as an open question for a person.`);
     if (picomatch.isMatch(f, c.testScope, opts) || c.testScope.some((g) => picomatch.isMatch(g.replace(/\*\*\//g, "").replace(/\*/g, "x"), f, opts))) p.push(`"${f}" is a test path. Tests belong to the test stage and the build stage must not edit them; remove it from filePlan.`);
   }
   const trace = Array.isArray(out.criteriaTrace) ? out.criteriaTrace : [];

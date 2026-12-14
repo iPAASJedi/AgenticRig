@@ -39,7 +39,8 @@
         "**/*.tsv",
         "**/*.ndjson"
       ],
-      "message": "Looks like a real identifier (45 CFR 164.514(b)(2) Safe Harbor list). Use synthetic ids prefixed SYN- or TEST-, and never SSN-shaped values."
+      "message": "Looks like a real identifier (45 CFR 164.514(b)(2) Safe Harbor list). Use synthetic ids prefixed SYN- or TEST-, and never SSN-shaped values.",
+      "scanInputs": true
     },
     {
       "name": "hipaa-contact-details-in-data",

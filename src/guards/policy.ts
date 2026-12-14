@@ -13,8 +13,8 @@ export interface StagePolicy {
   writeScope: string[];
   /** Skills this stage may load (bare or plugin-qualified names). Undefined = no skill restriction. */
   skills?: string[];
-  /** Paths this stage may read but never write, even inside its write scope (e.g. tests, for the build stage). */
-  denyWrite?: { globs: string[]; reason: string };
+  /** Paths this stage may read but never write, even inside its write scope (tests for the build stage; agent guidance for every stage). */
+  denyWrite?: { globs: string[]; reason: string }[];
   bashAllow: string[];
   protectedPaths: string[];
   /** Secret sensor plus pack pattern sensors (e.g. PHI). Applied to content before it is written. */
@@ -122,7 +122,7 @@ export function evaluateToolCall(tool: string, input: Record<string, unknown>, p
       }
       if (WRITE_TOOLS.has(tool)) {
         if (policy.writeScope.length === 0) return { allow: false, reason: `Stage "${policy.stage}" is read-only.` };
-        if (policy.denyWrite?.globs.length && picomatch.isMatch(rel, policy.denyWrite.globs, { dot: true })) return { allow: false, reason: `${rel}: ${policy.denyWrite.reason}` };
+        for (const d of policy.denyWrite ?? []) if (d.globs.length && picomatch.isMatch(rel, d.globs, { dot: true })) return { allow: false, reason: `${rel}: ${d.reason}` };
         if (!picomatch.isMatch(rel, policy.writeScope, { dot: true })) {
           return {
             allow: false,

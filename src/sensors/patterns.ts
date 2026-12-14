@@ -24,6 +24,7 @@ export const SECRET_SENSOR: PatternSensor = {
   ],
   fileGlobs: ["**/*"],
   message: "Possible secret or credential. Use an environment variable or the vault instead.",
+  scanInputs: true,
 };
 
 /** Scan text for any pattern of the given sensors, honouring each sensor's file globs. */

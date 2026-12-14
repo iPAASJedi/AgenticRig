@@ -14,6 +14,8 @@ export const PatternSensor = z.object({
   /** Only files matching these globs are scanned. */
   fileGlobs: z.array(z.string()).default(["**/*"]),
   message: z.string(),
+  /** Also screen text sent to the model (work items, briefs, Jira tool results), not only files. */
+  scanInputs: z.boolean().default(false),
 });
 export type PatternSensor = z.infer<typeof PatternSensor>;
 
@@ -22,6 +24,8 @@ export const PackManifest = z.object({
   description: z.string().default(""),
   patternSensors: z.array(PatternSensor).default([]),
   protectedPaths: z.array(z.string()).default([]),
+  /** Paths agents may read but never write (guidance and pipeline configuration). */
+  readOnlyPaths: z.array(z.string()).default([]),
   /** Risk rules added to the config's own rules, e.g. a compliance pack marking PHI work high risk. */
   riskRules: z.array(RiskRule).default([]),
   /** Structural validators run on file content before it is written, e.g. "fhir-r4". */
@@ -149,6 +153,11 @@ export function resolveAsset(configRoot: string, p: string): string {
   if (isAbsolute(p)) return p;
   const local = join(configRoot, p);
   return existsSync(local) ? local : join(HARNESS_ROOT, p);
+}
+
+/** Paths every agent may read but no agent may write: from config plus every enabled pack. */
+export function allReadOnlyPaths(lc: LoadedConfig): string[] {
+  return [...lc.config.guardrails.readOnlyPaths, ...lc.packs.flatMap((p) => p.readOnlyPaths)];
 }
 
 /** Every protected path: from config plus every enabled pack. */

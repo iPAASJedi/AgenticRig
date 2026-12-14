@@ -53,6 +53,25 @@ gates:
   high: [spec, design, release]
 
 # Nobody's agent reads or writes these (standing rigging).
+# Input and guidance guardrails. Every value below is the default.
+guardrails:
+  inputScreening: block               # block | warn | off: secrets and PHI in the work item or brief stop the run before any model sees them
+  raiseRiskOnInjectionSignals: true   # instruction-like text in the input makes the run high risk (every gate)
+  readOnlyPaths:                      # every agent may read these, none may write them, no file plan may include them
+    - CLAUDE.md
+    - "**/CLAUDE.md"
+    - AGENTS.md
+    - "**/AGENTS.md"
+    - ".claude/**"
+    - "prompts/**"
+    - "packs/**"
+    - agenticrig.config.yaml
+    - ".github/**"
+    - .gitlab-ci.yml
+    - Jenkinsfile
+    - azure-pipelines.yml
+    - CODEOWNERS
+
 protectedPaths:
   - ".env"
   - ".env.*"

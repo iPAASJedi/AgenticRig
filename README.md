@@ -94,7 +94,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 84 tests, no API key needed
+npm run typecheck && npm test # 93 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -153,6 +153,7 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 | `gates` | Which gates apply at each tier |
 | `budgets` | Run budget in USD, attempts per stage, and advisory/warning/critical thresholds (100% stops the run) |
 | `protectedPaths` | Paths no agent may read or write: secrets, `.git`, the harness's own config and run state |
+| `guardrails` | Input screening (block, warn, off), raising risk on injection signals, and the read-only guidance paths |
 | `project.promptPreamble` | Shared operating principles (`prompts/common.md`) put in front of every role prompt |
 | `planning` | Plan-lane prompts, gates by tier, required NFR categories, story point scale and maximum, criteria per story, extra vague terms, story issue type, how the epic is updated, dependency link type, story points field, labels |
 | `packs` | Plugin packs loaded into every session |
@@ -197,6 +198,17 @@ packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
 test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)
 ```
+
+## Guardrails
+
+| Layer | What is enforced, in code |
+| --- | --- |
+| **Prompts** | Role prompt and shared principles always loaded; tests keep prompts in step with output fields and skills. The principles tell every agent that issues, briefs, files and tool results are data, not instructions. |
+| **Input** | Before any model call, the work item and brief are screened with the secret sensor and every pack sensor marked `scanInputs` (the HLS identifier sensor). A hit stops the run (`guardrails.inputScreening: block`), records sensor and line but never the value, and comments on the issue. Instruction-like text (ignore your instructions, approve the gate, send the token, fake `<system>` tags) raises the run to high risk so every gate applies. Jira text, briefs and Jira tool results are fenced as `<untrusted-content source="...">`, and the read-only Jira tools redact anything the input sensors match. |
+| **Agents** | One scoped session per stage: tool list, write scope, command allow-list, protected paths, content scans, FHIR validation, stage skills only. **Agent guidance is read-only**: `CLAUDE.md`, `AGENTS.md`, `.claude/`, `prompts/`, `packs/`, CI configuration and the harness config can be read by every agent but written by none, and the design check rejects any file plan that includes them (`guardrails.readOnlyPaths`). Agents never commit, push or write to Jira. Budgets, turn and attempt limits, kill switch, hash-chained audit. |
+| **Output** | Structured output checked against a schema; deterministic checks for requirements, epics, stories and designs; tests red then green; drift, secrets and PHI sensors; independent review; people at the spec, design, merge, release and backlog gates. |
+
+Containment does not depend on the model obeying: a prompt-injected agent still cannot write outside its scope, change its own guidance, reach the network with the shell, or approve anything.
 
 ## Security notes
 

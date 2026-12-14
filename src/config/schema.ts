@@ -105,6 +105,25 @@ export const PlanningConfig = z.object({
 });
 export type PlanningConfig = z.infer<typeof PlanningConfig>;
 
+export const Guardrails = z.object({
+  /**
+   * Screen the work item and brief for secrets and personal data before any model sees them.
+   * block: stop before the first stage; warn: log and continue; off: no screening.
+   */
+  inputScreening: z.enum(["block", "warn", "off"]).default("block"),
+  /** Raise the run to high risk (every gate) when the input contains instruction-like text. */
+  raiseRiskOnInjectionSignals: z.boolean().default(true),
+  /**
+   * Agent guidance and pipeline configuration: every agent may read these, none may write them,
+   * and the design's file plan may not include them. A person changes them through a normal review.
+   */
+  readOnlyPaths: z.array(z.string()).default([
+    "CLAUDE.md", "**/CLAUDE.md", "AGENTS.md", "**/AGENTS.md", ".claude/**",
+    "prompts/**", "packs/**", "agenticrig.config.yaml",
+    ".github/**", ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", "CODEOWNERS",
+  ]),
+});
+
 export const Config = z.object({
   version: z.literal(1),
   project: z.object({
@@ -142,6 +161,7 @@ export const Config = z.object({
   gates: z.record(RiskTier, z.array(GateId)),
   /** Paths no agent may read or write (the harness, secrets, VCS internals). */
   protectedPaths: z.array(z.string()).default([]),
+  guardrails: Guardrails.default(Guardrails.parse({})),
   sensors: z.record(z.string(), SensorDef),
   stages: z.array(StageDef).min(1),
   /** Plugin packs (Claude Code plugin folders) loaded into every agent session. */

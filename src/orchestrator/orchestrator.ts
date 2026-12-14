@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allContentValidators, allProtectedPaths, resolveAsset, rolePrompt, skillsFor, type LoadedConfig } from "../config/load.js";
+import { allContentValidators, allProtectedPaths, allReadOnlyPaths, resolveAsset, rolePrompt, skillsFor, type LoadedConfig } from "../config/load.js";
 import type { GateId, StageDef, StageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
@@ -16,6 +16,7 @@ import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
 import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
+import { describeHits, describeSignals, screenInputs } from "../guards/untrusted.js";
 import { Budget, type BudgetLevel } from "../budget/budget.js";
 import { currentUser, git } from "../util/exec.js";
 import { gatesFor, maxTier, ruleTier } from "./risk.js";
@@ -105,12 +106,43 @@ export class Orchestrator {
       contentValidators: allContentValidators(this.lc),
       skills: skillsFor(this.lc, st.id).map((k) => k.qualified),
       // Tests are written before the code and judge it: the stages after the test stage may read them, never change them.
-      ...(st.id === "build" ? { denyWrite: { globs: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [], reason: "tests are owned by the test stage and the build stage cannot change them. Make the code pass the test; if the test is wrong, say so in your summary." } } : {}),
+      denyWrite: [
+        { globs: allReadOnlyPaths(this.lc), reason: "agent guidance and pipeline configuration (CLAUDE.md, prompts, packs, .claude, CI) are read-only for every agent. If the change needs it, say so; a person makes that change through a normal review." },
+        ...(st.id === "build" ? [{ globs: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [], reason: "tests are owned by the test stage and the build stage cannot change them. Make the code pass the test; if the test is wrong, say so in your summary." }] : []),
+      ],
     };
   }
 
   private role(st: StageDef): string {
     return rolePrompt(this.lc, st.prompt);
+  }
+
+  /**
+   * Input guardrail, before any model call: secrets or personal data in the work item stop the run
+   * (inputScreening: block), and instruction-like text raises it to high risk so every gate applies.
+   */
+  private async screen(s: RunState, item: WorkItem): Promise<boolean> {
+    const g = this.cfg.guardrails;
+    const inputs = [{ source: `jira:${item.key}`, text: [item.summary, item.description, item.labels.join(" "), item.components.join(" ")].join("\n") }];
+    const f = screenInputs(inputs, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]);
+    if (f.signals.length) {
+      this.audit.write({ type: "input.injection-signals", runId: s.runId, signals: f.signals });
+      const reason = `input contains instruction-like text (${describeSignals(f.signals)}); every gate applies`;
+      if (g.raiseRiskOnInjectionSignals && !s.tierReasons.includes(reason)) {
+        s.tier = "high";
+        s.tierReasons.push(reason);
+        this.d.log(`  WARNING: ${reason}`);
+      }
+    }
+    if (g.inputScreening === "off" || !f.hits.length) return true;
+    this.audit.write({ type: g.inputScreening === "block" ? "input.blocked" : "input.warning", runId: s.runId, hits: f.hits });
+    const what = describeHits(f.hits);
+    if (g.inputScreening === "warn") { this.d.log(`  WARNING: possible sensitive data in the work item (${what}).`); return true; }
+    s.status = "escalated";
+    s.reason = `Not started: the work item may contain sensitive data (${what}). No model has seen it. Remove it or replace it with synthetic values, then run again.`;
+    this.d.log(`BLOCKED: ${s.reason}`);
+    await this.comment(item.key, `AgenticRig did not start: the issue text may contain sensitive data (${what}). Please remove it or replace it with synthetic values, then run again.`);
+    return false;
   }
 
   private onBudget(level: BudgetLevel, s: RunState): void {
@@ -133,6 +165,7 @@ export class Orchestrator {
     this.budget.add(s.costUsd);
     if (s.status !== "done") s.status = "running";
     this.propagateSpecChange(s);
+    if (s.status !== "done" && !(await this.screen(s, item))) return this.finish(s);
 
     if (fresh) {
       this.audit.write({ type: "run.start", runId: s.runId, issue: item.key, tier: s.tier, tierReasons: s.tierReasons, dryRun: this.d.dryRun });
@@ -142,7 +175,7 @@ export class Orchestrator {
     }
     this.d.log(`Run ${s.runId} | ${item.key}: ${item.summary} | tier ${s.tier}${this.d.dryRun ? " | DRY RUN" : ""}`);
 
-    const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira) } : {};
+    const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]) } : {};
     // Drift is judged against every scope already agreed: earlier stages, and work kept from a previous pass.
     const allowedScope: string[] = [".agenticrig/**"];
     for (const st of this.cfg.stages) {
@@ -227,7 +260,7 @@ export class Orchestrator {
       if (st.id === "design" && res.ok) {
         const problems = checkDesign(res.structured as DesignOutput, {
           cwd: this.d.repo, designPath: artifactPaths(s.issueKey).design, criteria: specCriteria(this.d.repo, s.issueKey, s.criteria.map((c) => c.id)),
-          protectedPaths: allProtectedPaths(this.lc), testScope: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [],
+          protectedPaths: allProtectedPaths(this.lc), testScope: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [], readOnlyPaths: allReadOnlyPaths(this.lc),
         });
         sensors.results.push({ name: "design-contract", ok: problems.length === 0, optional: false, details: problems.map((x) => `- ${x}`).join("\n") });
         sensors.ok &&= problems.length === 0;

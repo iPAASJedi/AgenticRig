@@ -56,7 +56,7 @@ test("the build stage can read tests inside its plan but never write them", () =
   const repo = tempRepo();
   const policy = {
     stage: "build", cwd: repo, writeScope: ["src/notifications/**"], bashAllow: [], protectedPaths: [], contentSensors: [],
-    denyWrite: { globs: TEST_SCOPE, reason: "tests are owned by the test stage" },
+    denyWrite: [{ globs: TEST_SCOPE, reason: "tests are owned by the test stage" }],
   };
   assert.equal(evaluateToolCall("Write", { file_path: join(repo, "src/notifications/prefs.ts"), content: "export {};" }, policy).allow, true);
   const d = evaluateToolCall("Edit", { file_path: join(repo, "src/notifications/prefs.test.ts"), old_string: "a", new_string: "b" }, policy);

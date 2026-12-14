@@ -58,7 +58,7 @@ export class DryRunPlanRunner implements AgentRunner {
     req.audit.write({ type: "dry-run.agent", runId: req.runId, stage: req.stage.id, attempt: n });
     if (!this.tasks.has(req.stage.id) || !req.resumeSessionId) this.tasks.set(req.stage.id, req.prompt);
     const task = this.tasks.get(req.stage.id)!;
-    const title = task.match(/^# Epic \S+: (.*)$/m)?.[1] ?? "Planned epic";
+    const title = task.match(/^Summary: (.*)$/m)?.[1] ?? "Planned epic";
     const categories = (task.match(/Required NFR categories: (.*)$/m)?.[1] ?? "security, performance").split(",").map((c) => c.trim());
     const reqs = (() => {
       const m = task.match(/## Approved requirements \(JSON\)\n(.*)$/m);
