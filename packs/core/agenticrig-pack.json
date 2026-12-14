@@ -1,6 +1,49 @@
 {
   "name": "core",
-  "description": "Generic skills. Adds no extra sensors.",
+  "description": "Generic software-engineering skills for every stage. Adds no extra sensors.",
   "patternSensors": [],
-  "protectedPaths": []
+  "protectedPaths": [],
+  "stageSkills": {
+    "requirements": [
+      "requirements-writing"
+    ],
+    "epic": [
+      "product-outcomes"
+    ],
+    "stories": [
+      "user-stories",
+      "gherkin-criteria"
+    ],
+    "intake": [
+      "gherkin-criteria",
+      "requirements-writing"
+    ],
+    "discovery": [
+      "legacy-characterization"
+    ],
+    "design": [
+      "solution-design",
+      "adr-writing",
+      "secure-coding"
+    ],
+    "test": [
+      "test-design",
+      "gherkin-criteria",
+      "traceability"
+    ],
+    "build": [
+      "secure-coding",
+      "test-design"
+    ],
+    "review": [
+      "code-review",
+      "test-design",
+      "secure-coding",
+      "traceability"
+    ],
+    "release": [
+      "release-runbook",
+      "traceability"
+    ]
+  }
 }

@@ -15,6 +15,8 @@ export interface StageState {
   summary?: string;
   sensors?: SensorResult[];
   denials?: { tool: string; reason: string }[];
+  /** Skills the agent loaded (across attempts). */
+  skillsUsed?: string[];
   /** Hash of the stage's main artifact when it passed (used for change propagation). */
   artifactHash?: string;
   /** Reviewer comment when a gate after this stage was rejected; fed back on the next attempt. */

@@ -1,11 +1,19 @@
 ---
 name: requirements-writing
-description: Write verifiable functional and non-functional requirements (EARS patterns, fit criteria, MoSCoW). Use when generating or reviewing requirements for an epic or feature.
+description: Elicit and write verifiable functional and non-functional requirements (ISO/IEC/IEEE 29148, EARS patterns, fit criteria, MoSCoW). Use when generating, reviewing or specifying requirements for an epic, feature or work item.
 ---
 
 # Writing requirements
 
-A good requirement is necessary, unambiguous, singular, verifiable and traceable (ISO/IEC/IEEE 29148).
+## Analyse first
+
+| Look for | Why |
+| --- | --- |
+| Stakeholders and actors: who uses, operates, pays for, supports, audits | Every functional requirement serves one of them |
+| Business rules: eligibility, limits, timing, calculations | State each once, in the requirement that enforces it |
+| Data: created, read, changed, retained, deleted; its classification (personal, health, financial) | Drives privacy, security and retention requirements |
+| External interfaces and standards (FHIR R4, HL7 v2, X12, OAuth) | Interoperability requirements and contracts |
+| Constraints: regulation, existing architecture and behaviour, dates | Constraints are requirements too |
 
 ## Functional requirements: EARS
 
@@ -14,26 +22,35 @@ A good requirement is necessary, unambiguous, singular, verifiable and traceable
 | Ubiquitous | The <system> shall <response>. | The service shall store each preference with the time it was changed. |
 | Event | When <trigger>, the <system> shall <response>. | When a member saves quiet hours, the service shall confirm the new window. |
 | State | While <state>, the <system> shall <response>. | While quiet hours are active, the service shall hold non-urgent notifications. |
-| Unwanted | If <condition>, then the <system> shall <response>. | If the SMS provider rejects a message, then the service shall retry by email. |
-| Optional | Where <feature>, the <system> shall <response>. | Where in-app messaging is enabled, the service shall show a badge count. |
+| Unwanted behaviour | If <condition>, then the <system> shall <response>. | If the SMS provider rejects a message, then the service shall retry by email. |
+| Optional feature | Where <feature>, the <system> shall <response>. | Where in-app messaging is enabled, the service shall show a badge count. |
 
-One "shall" per requirement. Split "and" into two.
+Write the unwanted-behaviour requirements deliberately: invalid input, missing data, duplicates, unauthorised access, a dependency failing. Defects live there.
 
 ## Non-functional requirements: fit criteria
 
-Every NFR needs a measure a tester can apply:
+Every NFR has a measure a tester can apply:
 
-- Performance: "p95 under 300 ms at 50 requests per second", not "fast".
-- Availability: "99.9% per calendar month".
-- Accessibility: "WCAG 2.2 AA".
-- Security: a named control set (OWASP ASVS level, CIS benchmark) or a measurable rule.
-- Privacy and compliance: the rule and its citation (for example HIPAA 45 CFR 164.312(b)).
-- Observability: what is logged or measured, and how fast it is visible.
+| Category | Good fit criterion |
+| --- | --- |
+| Performance | p95 under 300 ms at 50 requests per second |
+| Availability | 99.9% per calendar month, measured by the synthetic check |
+| Security | OWASP ASVS 4.0 level 2 for V2-V4; 0 high findings |
+| Privacy | Only opted-in channels stored; deleted within 30 days of opt-out |
+| Compliance | Audit record of every change kept 6 years (45 CFR 164.316(b)(2)) |
+| Accessibility | WCAG 2.2 AA with 0 failures |
+| Observability | 100% of changes logged and visible within 60 s, without personal data |
+| Interoperability | Resources pass FHIR R4 validation with 0 errors |
 
-## Words the harness rejects
+Other categories: reliability, scalability, usability, maintainability, data-retention. If a required category does not apply, write the NFR that says so and how that was confirmed.
 
-fast, quickly, easy, simple, intuitive, user-friendly, robust, seamless, flexible, efficient, optimal, best, minimal, sufficient, adequate, appropriate, as appropriate, if possible, as needed, etc., and/or, TBD, approximately, significant, various.
+## Quality bar (29148)
 
-## Priority (MoSCoW)
+Each requirement is **necessary** (has a source), **singular** (one "shall"), **unambiguous**, **verifiable**, **feasible**, and says **what, not how**. The set is **complete** for the scope and **consistent**.
 
-must (release fails without it), should (important, workaround exists), could (nice to have), wont (agreed not now; record it so it is not rediscovered).
+Words the harness rejects: fast, quickly, easy, simple, intuitive, user-friendly, robust, seamless, flexible, efficient, optimal, best, minimal, sufficient, adequate, appropriate, as appropriate, if possible, as needed, etc., and/or, TBD, approximately, significant, various.
+
+## Source, priority and gaps
+
+- `source`: the epic, the brief, an issue key, a file path, a regulation, or "proposed" when you suggest a value the inputs do not give (and raise a question).
+- MoSCoW: **must** (release fails without it), **should** (important, workaround exists), **could** (nice to have), **wont** (agreed not now; recorded so it is not rediscovered).

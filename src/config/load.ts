@@ -1,9 +1,9 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
-import { Config, RiskRule, SensorDef, StageId } from "./schema.js";
+import { Config, PlanStageId, RiskRule, SensorDef, StageId } from "./schema.js";
 
 /** A pattern sensor contributed by a pack, e.g. the HLS pack's PHI detector. */
 export const PatternSensor = z.object({
@@ -30,6 +30,11 @@ export const PackManifest = z.object({
   sensors: z.record(z.string(), SensorDef).default({}),
   /** Sensors the pack appends to stages, e.g. { "build": ["fhir-r4"] }. */
   stageSensors: z.partialRecord(StageId, z.array(z.string())).default({}),
+  /**
+   * Skills the pack gives each stage, by stage id (delivery or planning); "*" means every stage.
+   * Names are skill directories in this pack or another enabled pack.
+   */
+  stageSkills: z.record(z.string(), z.array(z.string())).default({}),
   /** Planning rules the pack adds, e.g. NFR categories every epic must address. */
   planning: z.object({ requiredNfrCategories: z.array(z.string()).default([]) }).default({ requiredNfrCategories: [] }),
 });
@@ -45,6 +50,36 @@ export interface LoadedConfig {
   /** Absolute paths of enabled packs. */
   packPaths: string[];
   packs: PackManifest[];
+  /** Every skill the enabled packs ship. */
+  skills: SkillInfo[];
+}
+
+export interface SkillInfo {
+  /** Directory name, e.g. gherkin-criteria. */
+  name: string;
+  /** Plugin-qualified name the SDK and the model use, e.g. agenticrig-core:gherkin-criteria. */
+  qualified: string;
+  pack: string;
+  description: string;
+}
+
+const ALL_STAGES = new Set<string>([...StageId.options, ...PlanStageId.options]);
+
+/** Skills shipped by one pack folder (a Claude Code plugin with skills/<name>/SKILL.md). */
+function packSkills(packDir: string, packName: string): SkillInfo[] {
+  const pluginJson = join(packDir, ".claude-plugin", "plugin.json");
+  const plugin = existsSync(pluginJson) ? (JSON.parse(readFileSync(pluginJson, "utf8")) as { name?: string }).name ?? packName : packName;
+  const dir = join(packDir, "skills");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "SKILL.md")))
+    .map((d) => {
+      const text = readFileSync(join(dir, d.name, "SKILL.md"), "utf8");
+      const fm = text.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+      const name = fm.match(/^name:\s*(.+)$/m)?.[1].trim() ?? d.name;
+      if (name !== d.name) throw new Error(`Skill ${join(dir, d.name)}: frontmatter name "${name}" must match its directory name.`);
+      return { name, qualified: `${plugin}:${name}`, pack: packName, description: fm.match(/^description:\s*(.+)$/m)?.[1].trim() ?? "" };
+    });
 }
 
 /** Replace ${a.b} references with values from the parsed config. */
@@ -78,6 +113,18 @@ export function loadConfig(configPath: string): LoadedConfig {
     packs.push(PackManifest.parse(JSON.parse(readFileSync(manifestPath, "utf8"))));
     packPaths.push(packDir);
   }
+  const skills = packs.flatMap((pk, i) => packSkills(packPaths[i], pk.name));
+  // Every skill reference must exist, so a typo fails at load time instead of silently hiding guidance.
+  const known = new Set(skills.flatMap((s) => [s.name, s.qualified]));
+  const refs: [string, string][] = [
+    ...packs.flatMap((pk) => Object.entries(pk.stageSkills).flatMap(([stage, names]) => {
+      if (stage !== "*" && !ALL_STAGES.has(stage)) throw new Error(`Pack ${pk.name}: stageSkills has unknown stage "${stage}".`);
+      return names.map((n): [string, string] => [n, `pack ${pk.name}, stage ${stage}`]);
+    })),
+    ...config.stages.flatMap((st) => st.skills.map((n): [string, string] => [n, `stage ${st.id}`])),
+    ...Object.entries(config.planning.skills).flatMap(([st, names]) => (names ?? []).map((n): [string, string] => [n, `planning stage ${st}`])),
+  ];
+  for (const [n, where] of refs) if (!known.has(n)) throw new Error(`Unknown skill "${n}" (${where}). Enabled packs ship: ${skills.map((s) => s.name).join(", ") || "none"}.`);
   // Packs may only raise risk: their "low" rules are ignored, and the highest matching rule wins.
   config.risk.rules.push(...packs.flatMap((p) => p.riskRules).filter((r) => r.tier !== "low"));
   for (const pack of packs) {
@@ -90,7 +137,7 @@ export function loadConfig(configPath: string): LoadedConfig {
       for (const name of pack.stageSensors[st.id] ?? []) if (!st.sensors.includes(name)) st.sensors.push(name);
     }
   }
-  return { config, root, packPaths, packs };
+  return { config, root, packPaths, packs, skills };
 }
 
 /**
@@ -115,6 +162,18 @@ export function rolePrompt(lc: LoadedConfig, path: string): string {
   const pre = lc.config.project.promptPreamble;
   const prePath = pre ? resolveAsset(lc.root, pre) : "";
   return prePath && existsSync(prePath) ? `${readFileSync(prePath, "utf8").trim()}\n\n---\n\n${role}` : role;
+}
+
+/** The skills a stage's agent may load: from packs (for that stage and "*") plus the config's own. */
+export function skillsFor(lc: LoadedConfig, stage: string): SkillInfo[] {
+  const extra = lc.config.stages.find((s) => s.id === stage)?.skills ?? lc.config.planning.skills[stage as PlanStageId] ?? [];
+  const names = [...lc.packs.flatMap((p) => [...(p.stageSkills["*"] ?? []), ...(p.stageSkills[stage] ?? [])]), ...extra];
+  const out: SkillInfo[] = [];
+  for (const n of names) {
+    const s = lc.skills.find((x) => x.name === n || x.qualified === n);
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
 }
 
 /** Content validators enabled by any pack. */

@@ -221,5 +221,41 @@
       "privacy",
       "compliance"
     ]
+  },
+  "stageSkills": {
+    "*": [
+      "phi-handling"
+    ],
+    "requirements": [
+      "hipaa-technical-safeguards",
+      "hipaa-deidentification",
+      "fhir-r4-validation"
+    ],
+    "intake": [
+      "hipaa-technical-safeguards",
+      "fhir-r4-validation"
+    ],
+    "discovery": [
+      "hipaa-deidentification"
+    ],
+    "design": [
+      "hipaa-technical-safeguards",
+      "fhir-r4-validation"
+    ],
+    "test": [
+      "hipaa-deidentification",
+      "fhir-r4-validation"
+    ],
+    "build": [
+      "hipaa-technical-safeguards",
+      "fhir-r4-validation"
+    ],
+    "review": [
+      "hipaa-technical-safeguards",
+      "fhir-r4-validation"
+    ],
+    "release": [
+      "hipaa-breach-response"
+    ]
   }
 }

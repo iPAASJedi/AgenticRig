@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allContentValidators, allProtectedPaths, resolveAsset, rolePrompt, type LoadedConfig } from "../config/load.js";
+import { allContentValidators, allProtectedPaths, resolveAsset, rolePrompt, skillsFor, type LoadedConfig } from "../config/load.js";
 import type { GateId, StageDef, StageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
@@ -103,6 +103,7 @@ export class Orchestrator {
       protectedPaths: allProtectedPaths(this.lc),
       contentSensors: [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)],
       contentValidators: allContentValidators(this.lc),
+      skills: skillsFor(this.lc, st.id).map((k) => k.qualified),
       // Tests are written before the code and judge it: the stages after the test stage may read them, never change them.
       ...(st.id === "build" ? { denyWrite: { globs: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [], reason: "tests are owned by the test stage and the build stage cannot change them. Make the code pass the test; if the test is wrong, say so in your summary." } } : {}),
     };
@@ -187,7 +188,8 @@ export class Orchestrator {
     const policy = this.policy(st, s);
     const role = this.role(st);
     const startSnapshot = snapshot(this.d.repo, s.baseRef);
-    let prompt = taskPrompt(st, item, s, policy.writeScope);
+    const skills = skillsFor(this.lc, st.id);
+    let prompt = taskPrompt(st, item, s, policy.writeScope, skills);
     let resume: string | undefined;
     stage.attempts = 0;
     this.d.log(`- ${st.id}: started (write scope: ${policy.writeScope.join(", ") || "read-only"})`);
@@ -204,12 +206,13 @@ export class Orchestrator {
         outputSchema: STAGE_OUTPUT_SCHEMAS[st.id] ?? DEFAULT_OUTPUT_SCHEMA,
         resumeSessionId: resume,
         extraAllowedTools: ["intake", "discovery"].includes(st.id) && Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [],
-        mcpServers, pluginPaths: this.lc.packPaths, abort: new AbortController(),
+        mcpServers, pluginPaths: this.lc.packPaths, skills: skills.map((k) => k.qualified), abort: new AbortController(),
       });
       stage.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
       stage.sessionId = res.sessionId;
       stage.denials = [...(stage.denials ?? []), ...res.denials];
+      stage.skillsUsed = [...new Set([...(stage.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
       this.onBudget(this.budget.add(res.costUsd), s);
       if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Run budget exhausted."; return false; }
 
@@ -230,14 +233,14 @@ export class Orchestrator {
         sensors.ok &&= problems.length === 0;
       }
       stage.sensors = sensors.results;
-      this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
+      this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, skillsUsed: res.skillsUsed ?? [], ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
 
       if (res.ok && sensors.ok) {
         stage.status = "passed";
         stage.summary = (res.structured as { summary?: string } | undefined)?.summary;
         stage.feedback = undefined;
         if (st.id === "intake") stage.artifactHash = sha(join(this.d.repo, artifactPaths(s.issueKey).spec));
-        this.d.log(`  ${st.id}: passed on attempt ${attempt} ($${stage.costUsd.toFixed(2)})`);
+        this.d.log(`  ${st.id}: passed on attempt ${attempt} ($${stage.costUsd.toFixed(2)})${stage.skillsUsed?.length ? `, skills: ${stage.skillsUsed.join(", ")}` : ""}`);
         return true;
       }
       const failed = sensors.results.filter((r) => !r.ok && !r.optional).map((r) => r.name);

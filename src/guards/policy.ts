@@ -11,6 +11,8 @@ export interface StagePolicy {
   /** Root of the target repository; nothing outside it may be read or written. */
   cwd: string;
   writeScope: string[];
+  /** Skills this stage may load (bare or plugin-qualified names). Undefined = no skill restriction. */
+  skills?: string[];
   /** Paths this stage may read but never write, even inside its write scope (e.g. tests, for the build stage). */
   denyWrite?: { globs: string[]; reason: string };
   bashAllow: string[];
@@ -86,6 +88,13 @@ function segments(command: string): string[] {
  * directly; the PreToolUse hook is a thin wrapper around it.
  */
 export function evaluateToolCall(tool: string, input: Record<string, unknown>, policy: StagePolicy): Decision {
+  if (tool === "Skill" && policy.skills) {
+    const asked = String(input.skill ?? "").replace(/^\//, "");
+    if (policy.skills.includes(asked)) return { allow: true };
+    // Bare names are refused even when they match: another installed plugin may ship a skill with the same name.
+    const meant = policy.skills.find((s) => s.split(":").pop() === asked);
+    return { allow: false, reason: meant ? `Use the full skill name "${meant}".` : `Skill "${asked}" is not enabled for stage "${policy.stage}". Enabled: ${policy.skills.join(", ") || "none"}.` };
+  }
   if (tool === "Bash") {
     const command = String(input.command ?? "");
     if (policy.bashAllow.length === 0) return { allow: false, reason: `Stage "${policy.stage}" may not run shell commands.` };

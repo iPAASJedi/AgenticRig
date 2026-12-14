@@ -54,6 +54,8 @@ export const StageDef = z.object({
   maxTurns: z.number().int().positive().default(25),
   /** Stage can be skipped entirely for these tiers (e.g. release for low risk). */
   skipForTiers: z.array(RiskTier).default([]),
+  /** Extra skills this stage's agent may load, on top of what packs assign. Skill directory names. */
+  skills: z.array(z.string()).default([]),
 });
 export type StageDef = z.infer<typeof StageDef>;
 
@@ -98,6 +100,8 @@ export const PlanningConfig = z.object({
   /** Jira custom field for story points (ids differ per site), e.g. customfield_10016. */
   storyPointsField: z.string().optional(),
   labels: z.array(z.string()).default(["agenticrig"]),
+  /** Extra skills per planning stage, on top of what packs assign. */
+  skills: z.partialRecord(PlanStageId, z.array(z.string())).default({}),
 });
 export type PlanningConfig = z.infer<typeof PlanningConfig>;
 

@@ -29,6 +29,8 @@ export interface StageRequest {
   extraAllowedTools: string[];
   mcpServers: Record<string, McpServerConfig>;
   pluginPaths: string[];
+  /** Plugin-qualified skills this stage may load (the SDK hides and rejects all others). */
+  skills?: string[];
   abort: AbortController;
 }
 
@@ -42,6 +44,8 @@ export interface StageResponse {
   error?: string;
   /** Tool calls the guards denied during this attempt (drift attempts). */
   denials: { tool: string; reason: string }[];
+  /** Skills the agent loaded during this attempt. */
+  skillsUsed?: string[];
 }
 
 export interface AgentRunner {
@@ -52,7 +56,8 @@ export interface AgentRunner {
 export class SdkAgentRunner implements AgentRunner {
   async run(req: StageRequest): Promise<StageResponse> {
     const denials: { tool: string; reason: string }[] = [];
-    const hooks = buildHooks({ runId: req.runId, policy: req.policy, audit: req.audit, onDeny: (tool, reason) => denials.push({ tool, reason }) });
+    const skillsUsed: string[] = [];
+    const hooks = buildHooks({ runId: req.runId, policy: req.policy, audit: req.audit, onDeny: (tool, reason) => denials.push({ tool, reason }), onSkill: (name) => { if (!skillsUsed.includes(name)) skillsUsed.push(name); } });
     let sessionId: string | undefined = req.resumeSessionId;
     let result: Extract<SDKMessage, { type: "result" }> | undefined;
 
@@ -67,8 +72,10 @@ export class SdkAgentRunner implements AgentRunner {
         resume: req.resumeSessionId,
         systemPrompt: { type: "preset", preset: "claude_code", append: req.role },
         // Base tool set and auto-approved tools are the same list: least privilege per stage.
-        tools: req.stage.tools,
+        // The Skill tool is added only when the stage has skills; the skills option below is the allow-list.
+        tools: [...req.stage.tools, ...(req.skills?.length ? ["Skill"] : [])],
         allowedTools: [...req.stage.tools, ...req.extraAllowedTools],
+        skills: req.skills ?? [],
         // Anything not pre-approved is denied rather than prompting: runs are headless.
         // Every call that is allowed still passes the PreToolUse guard (see guards/hooks.ts).
         permissionMode: "dontAsk",
@@ -88,12 +95,12 @@ export class SdkAgentRunner implements AgentRunner {
         if (msg.type === "result") result = msg;
       }
     } catch (e) {
-      return { ok: false, sessionId, costUsd: result?.total_cost_usd ?? 0, turns: result?.num_turns ?? 0, text: "", error: String(e), denials };
+      return { ok: false, sessionId, costUsd: result?.total_cost_usd ?? 0, turns: result?.num_turns ?? 0, text: "", error: String(e), denials, skillsUsed };
     }
 
-    if (!result) return { ok: false, sessionId, costUsd: 0, turns: 0, text: "", error: "no result message", denials };
+    if (!result) return { ok: false, sessionId, costUsd: 0, turns: 0, text: "", error: "no result message", denials, skillsUsed };
     if (result.subtype !== "success") {
-      return { ok: false, sessionId, costUsd: result.total_cost_usd, turns: result.num_turns, text: "", error: result.subtype, denials };
+      return { ok: false, sessionId, costUsd: result.total_cost_usd, turns: result.num_turns, text: "", error: result.subtype, denials, skillsUsed };
     }
     return {
       ok: !result.is_error,
@@ -103,6 +110,7 @@ export class SdkAgentRunner implements AgentRunner {
       text: result.result,
       structured: result.structured_output,
       denials,
+      skillsUsed,
     };
   }
 }

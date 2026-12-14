@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allProtectedPaths, rolePrompt, type LoadedConfig } from "../config/load.js";
+import { allProtectedPaths, rolePrompt, skillsFor, type LoadedConfig } from "../config/load.js";
 import type { PlanStageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { AuditLog } from "../evidence/audit.js";
@@ -9,7 +9,7 @@ import type { GateService } from "../gates/gates.js";
 import type { StagePolicy } from "../guards/policy.js";
 import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
-import { feedbackPrompt } from "../orchestrator/prompt.js";
+import { feedbackPrompt, skillsSection } from "../orchestrator/prompt.js";
 import { ruleTier } from "../orchestrator/risk.js";
 import { ensureHarnessDir, killed } from "../orchestrator/state.js";
 import { Budget } from "../budget/budget.js";
@@ -76,6 +76,7 @@ export class Planner {
     return {
       stage, cwd: this.d.repo, writeScope: [], bashAllow: [],
       protectedPaths: allProtectedPaths(this.lc), contentSensors: [], contentValidators: [],
+      skills: skillsFor(this.lc, stage).map((k) => k.qualified),
     };
   }
 
@@ -98,6 +99,7 @@ export class Planner {
       stage === "stories" ? "- Name the persona; Given/When/Then all filled in; dependencies acyclic; every must/should requirement and every NFR covered by a story." : "",
       "- You can only read. Return everything in the structured output; the harness writes the documents and Jira issues after human approval.",
       "- Never put real personal or patient data in any field. Use synthetic examples.",
+      "", ...skillsSection(skillsFor(this.lc, stage)),
       o.requirements && stage !== "requirements" ? `\n## Approved requirements (JSON)\n${JSON.stringify(o.requirements.requirements)}` : "",
       o.epic && stage === "stories" ? `\n## Approved epic (JSON)\n${JSON.stringify(o.epic)}` : "",
     ];
@@ -237,12 +239,13 @@ export class Planner {
         runId: s.planId, stage: { id: stage, tools: READ_ONLY_TOOLS, maxTurns: p.maxTurns }, role, prompt, cwd: this.d.repo,
         model: p.model ?? this.cfg.models.default, maxBudgetUsd: Math.max(0.01, this.budget.remainingUsd()),
         policy, audit: this.audit, outputSchema: PLAN_OUTPUT_SCHEMAS[stage], resumeSessionId: resume,
-        extraAllowedTools: Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [], mcpServers, pluginPaths: this.lc.packPaths, abort: new AbortController(),
+        extraAllowedTools: Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [], mcpServers, pluginPaths: this.lc.packPaths, skills: skillsFor(this.lc, stage).map((k) => k.qualified), abort: new AbortController(),
       });
       st.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
       st.sessionId = res.sessionId;
       st.denials = [...(st.denials ?? []), ...res.denials];
+      st.skillsUsed = [...new Set([...(st.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
       this.budget.add(res.costUsd);
       if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Budget exhausted."; return false; }
       const results = res.ok ? this.check(stage, res.structured, s) : [];
@@ -254,7 +257,7 @@ export class Planner {
         st.status = "passed";
         st.summary = (res.structured as { summary?: string }).summary;
         st.feedback = undefined;
-        this.d.log(`  ${stage}: passed on attempt ${attempt} ($${st.costUsd.toFixed(2)})`);
+        this.d.log(`  ${stage}: passed on attempt ${attempt} ($${st.costUsd.toFixed(2)})${st.skillsUsed?.length ? `, skills: ${st.skillsUsed.join(", ")}` : ""}`);
         return true;
       }
       const failing = results.filter((r) => !r.ok);

@@ -1,4 +1,5 @@
 import type { StageDef } from "../config/schema.js";
+import type { SkillInfo } from "../config/load.js";
 import type { WorkItem } from "../integrations/jira/client.js";
 import type { RunState } from "./state.js";
 
@@ -10,6 +11,17 @@ export function artifactPaths(key: string) {
     design: `docs/agenticrig/${key}/design.md`,
     releaseNotes: `docs/agenticrig/${key}/release-notes.md`,
   };
+}
+
+/** The stage's skills, listed in the task so the agent knows what expertise it can load. */
+export function skillsSection(skills: SkillInfo[]): string[] {
+  if (!skills.length) return [];
+  return [
+    "## Skills for this stage",
+    "Load a skill with the Skill tool before the step it helps with. Its guidance is the standard your output is judged against.",
+    ...skills.map((s) => `- \`${s.qualified}\`: ${s.description}`),
+    "",
+  ];
 }
 
 /** Facts from the run's evidence that agents cannot read themselves (run state is a protected path). */
@@ -30,7 +42,7 @@ function runFacts(stage: StageDef, s: RunState): string[] {
 }
 
 /** First-attempt task prompt for a stage. Facts only; behaviour lives in the stage's role prompt. */
-export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, writeScope: string[]): string {
+export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, writeScope: string[], skills: SkillInfo[] = []): string {
   const a = artifactPaths(item.key);
   const lines = [
     `# Work item ${item.key}: ${item.summary}`,
@@ -51,6 +63,7 @@ export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, wri
     state.criteria.length ? `- Acceptance criteria: ${state.criteria.map((c) => `${c.id} ${c.criterion}`).join("; ")}` : "",
     "",
     ...runFacts(stage, state),
+    ...skillsSection(skills),
     "## Limits the harness enforces",
     writeScope.length ? `- You may write only to: ${writeScope.join(", ")}` : "- This stage is read-only.",
     stage.bashAllow.length ? `- Shell commands allowed: ${stage.bashAllow.join(", ")}` : "- No shell commands.",

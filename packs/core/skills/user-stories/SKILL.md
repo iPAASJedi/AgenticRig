@@ -1,38 +1,49 @@
 ---
 name: user-stories
-description: Split epics into INVEST user stories with Gherkin acceptance criteria, estimates and dependencies. Use when writing, splitting or reviewing user stories.
+description: Slice epics into vertical, INVEST user stories with named personas, Gherkin criteria, estimates and acyclic dependencies. Use when writing, splitting, ordering or reviewing user stories.
 ---
 
 # User stories
 
-Format: **As a** <named persona>, **I want** <one capability>, **so that** <benefit>.
+**As a** <named persona>, **I want** <one capability>, **so that** <benefit to that persona>.
+
+## Slice vertically
+
+- Each story delivers something a persona can use or a stakeholder can see, through every layer it needs. Avoid "build the table" or "create the API" stories unless the epic itself is technical.
+- **Walking skeleton first**: the thinnest end-to-end path that delivers value. Then add rules, variations and edge cases as their own stories.
+
+## Splitting patterns
+
+When a story is too big (over the maximum points, or more criteria than allowed):
+
+1. Workflow steps: search, then select, then confirm.
+2. Business rules: the standard case first, then each exception.
+3. Happy path, then failure paths.
+4. Data variations: one channel, format or type first.
+5. Interfaces: one entry point first (API, then screen).
+6. Simple, then complex: a manual default before a smart one.
+7. Performance: make it work, then a separate story with the measurable target.
+8. Spike, only when an unknown blocks estimation: time-boxed, with the question to answer as its criterion.
 
 ## INVEST
 
 | Letter | Means | The harness checks |
 | --- | --- | --- |
-| Independent | Few, acyclic dependencies | No cycles; dependencies point to real stories |
-| Negotiable | States the need, not the design | (reviewer) |
+| Independent | Few dependencies, none circular | No cycles; dependencies point to real stories |
+| Negotiable | The need, not the design | (reviewer) |
 | Valuable | A persona benefits on its own | Named persona; "so that" states a benefit |
 | Estimable | The team can size it | Estimate on the point scale |
-| Small | Fits in a sprint | At or under the maximum points; at most 8 criteria |
-| Testable | Clear pass/fail | Every criterion has Given, When and Then, without vague words |
-
-## Splitting patterns
-
-When a story is too big, split by:
-1. Workflow steps (search, then select, then confirm).
-2. Business rules (standard case first, then each exception).
-3. Happy path versus failure paths.
-4. Data variations (one channel first, then the others).
-5. Interfaces (API first, then the screen).
-6. Simple versus complex (manual default first, then smart default).
-7. Spikes, only when the unknown blocks estimation, time-boxed and with a question to answer.
+| Small | Fits comfortably in a sprint | At or under the maximum points and criteria |
+| Testable | Clear pass or fail | Given, When and Then complete, without vague words |
 
 ## Non-functional requirements
 
-Put each NFR on the stories it constrains as an extra acceptance criterion, e.g. "AC3: Given 50 requests per second, When preferences are read, Then p95 latency is under 300 ms". Every NFR must be covered by at least one story.
+Put each NFR on the stories it constrains as its own criterion with the target: `AC3: Given 50 requests per second, When preferences are read, Then p95 latency is under 300 ms`. Every NFR is covered by at least one story.
 
-## Criteria become the delivery spec
+## Ordering
 
-When a story runs through `agenticrig run <KEY>`, the intake agent keeps its AC ids, the tests are named after them, and the traceability matrix reports coverage per criterion.
+Order by dependencies, then priority. The result should read as a sensible release sequence: skeleton, core rules, variations, hardening.
+
+## Notes field
+
+Context the team needs (assumptions, related issues, constraints), never a prescribed implementation.

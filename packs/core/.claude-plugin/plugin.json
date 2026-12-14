@@ -1,5 +1,5 @@
 {
   "name": "agenticrig-core",
-  "version": "0.1.0",
-  "description": "AgenticRig core pack: shared skills for writing acceptance criteria and keeping traceability."
+  "version": "0.2.0",
+  "description": "AgenticRig core pack: software-engineering skills for each stage (requirements, product outcomes, stories, Gherkin, legacy characterisation, solution design, ADRs, test design, secure coding, code review, release runbooks, traceability)."
 }

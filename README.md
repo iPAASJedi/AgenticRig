@@ -26,22 +26,30 @@ The **plan lane** (`agenticrig plan <EPIC>`) shapes work: it generates requireme
 
 ## The specialists
 
-Every stage is played by a specialist with its own role prompt in `prompts/`, behind one shared set of operating principles (`prompts/common.md`: the harness enforces your limits, the structured output is what counts, evidence over assertion, do not guess, stay in your lane, synthetic data only).
+Every stage is played by a specialist built from three layers:
 
-| Lane | Stage | Specialist | Hands over |
-| --- | --- | --- | --- |
-| Plan | requirements | Senior requirements engineer (ISO/IEC/IEEE 29148, EARS) | FR and NFR set with fit criteria, assumptions, questions |
-| Plan | epic | Senior product manager | Outcome, personas, scope in and out, leading and lagging metrics, risks |
-| Plan | stories | Agile product owner and coach | Vertical-slice INVEST stories with Gherkin criteria and dependencies |
-| Deliver | intake | Senior business analyst and BDD practitioner | Spec with AC ids, risk tier, questions |
-| Deliver | discovery | Legacy modernisation specialist | Map, existing rules with confidence, golden cases, consumers, test landscape |
-| Deliver | design | Principal software architect | Blueprint, AC trace, narrow file plan, ADRs |
-| Deliver | test | Senior test engineer (test-first) | Tests that fail for the right reason, parity tests |
-| Deliver | build | Senior software engineer | Code inside the plan that passes the tests it cannot edit |
-| Deliver | review | Staff engineer, independent review | Per-criterion coverage, graded findings, merge verdict |
-| Deliver | release | Release and change manager (SRE) | Change record, deployment, verification, monitoring, rollback |
+- **Role prompt** (`prompts/<stage>.md`), always loaded: the stage's contract. Who you are, what you read, what you hand over and to whom, which output fields to return, what the harness enforces. A shared preamble (`prompts/common.md`) carries the operating principles every agent follows.
+- **Skills** (in packs), loaded by the agent when it reaches the step they help with: the expertise. How to write Gherkin, EARS requirements, ADRs, deterministic tests, secure code, a code review, a rollback plan; and, with the HLS pack, PHI handling, HIPAA safeguards and FHIR R4. Each stage gets only its own skills: the SDK's `skills` allow-list hides the rest, and the guard refuses any other `Skill` call. Skill loads are recorded in the audit log and shown when a stage passes.
+- **The harness**: the rules. Tool lists, write scopes, sensors, checks and gates, whatever the prompt or skill says.
 
-A test keeps each prompt in step with its stage's structured output: if a schema gains a field the prompt does not mention, the build fails. Review and release get the run's facts (approvals, commit, branch, stage summaries) in their task, because run state is protected from agents.
+Prompts define the job, skills carry the expertise, the harness enforces the rules.
+
+| Lane | Stage | Specialist | Core skills | HLS pack adds (plus `phi-handling` everywhere) |
+| --- | --- | --- | --- | --- |
+| Plan | requirements | Senior requirements engineer | `requirements-writing` | `hipaa-technical-safeguards`, `hipaa-deidentification`, `fhir-r4-validation` |
+| Plan | epic | Senior product manager | `product-outcomes` | |
+| Plan | stories | Agile product owner and coach | `user-stories`, `gherkin-criteria` | |
+| Deliver | intake | Senior business analyst, BDD | `gherkin-criteria`, `requirements-writing` | `hipaa-technical-safeguards`, `fhir-r4-validation` |
+| Deliver | discovery | Legacy modernisation specialist | `legacy-characterization` | `hipaa-deidentification` |
+| Deliver | design | Principal software architect | `solution-design`, `adr-writing`, `secure-coding` | `hipaa-technical-safeguards`, `fhir-r4-validation` |
+| Deliver | test | Senior test engineer, test-first | `test-design`, `gherkin-criteria`, `traceability` | `hipaa-deidentification`, `fhir-r4-validation` |
+| Deliver | build | Senior software engineer | `secure-coding`, `test-design` | `hipaa-technical-safeguards`, `fhir-r4-validation` |
+| Deliver | review | Staff engineer, independent review | `code-review`, `test-design`, `secure-coding`, `traceability` | `hipaa-technical-safeguards`, `fhir-r4-validation` |
+| Deliver | release | Release and change manager, SRE | `release-runbook`, `traceability` | `hipaa-breach-response` |
+
+Packs assign skills to stages in `agenticrig-pack.json` (`stageSkills`, with `"*"` for every stage); a repository can add more with `skills:` on a stage or `planning.skills`. Every name is checked when the config loads, so a typo fails at once instead of silently hiding guidance.
+
+Tests keep the layers in step: a prompt must mention every field its stage returns, and every skill a prompt tells the agent to load must be enabled for that stage. Review and release get the run's facts (approvals, commit, branch, stage summaries) in their task, because run state is protected from agents.
 
 ## The plan lane: requirements, epic and user stories
 
@@ -86,7 +94,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 77 tests, no API key needed
+npm run typecheck && npm test # 84 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -151,9 +159,9 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 
 ## Packs (vertical extensions)
 
-A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths**, **risk rules** and **required NFR categories** for planning. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can assign **skills to stages**, and add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths**, **risk rules** and **required NFR categories** for planning. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
 
-- `packs/core`: skills for requirements writing (EARS, fit criteria, MoSCoW), user stories (INVEST, splitting patterns), Gherkin acceptance criteria and traceability.
+- `packs/core`: a skill per discipline: requirements writing, product outcomes, user stories, Gherkin criteria, legacy characterisation, solution design, ADR writing, test design, secure coding, code review, release runbooks, traceability.
 - `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. It also validates FHIR R4: built-in structural checks before every write and in the test and build stages, with the official HL7 validator or a server's `$validate` as optional deeper layers (`agenticrig validate-fhir` runs the same checks by hand). See [`packs/hls/README.md`](packs/hls/README.md), the HIPAA control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml) and the FHIR check map in [`packs/hls/fhir/checks.yaml`](packs/hls/fhir/checks.yaml). Enable it in `packs:`.
 
 ## Evidence produced per run
@@ -184,7 +192,7 @@ src/
   evidence/       audit.ts (hash chain), traceability.ts
   integrations/   jira/ (REST client, Markdown to ADF, read-only MCP tools), github/ (branch, commit, push, PR)
   budget/         budget.ts
-prompts/          common.md (shared operating principles) and one specialist role prompt per stage, delivery and planning
+prompts/          common.md (shared operating principles) and one role prompt (the contract) per stage, delivery and planning
 packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
 test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)

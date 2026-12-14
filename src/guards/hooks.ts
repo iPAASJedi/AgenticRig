@@ -6,7 +6,7 @@ import { evaluateToolCall, type StagePolicy } from "./policy.js";
 function auditInput(input: unknown): Record<string, unknown> {
   const i = (input ?? {}) as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const k of ["file_path", "path", "pattern", "command", "notebook_path", "subagent_type", "description"]) {
+  for (const k of ["file_path", "path", "pattern", "command", "notebook_path", "subagent_type", "description", "skill"]) {
     if (k in i) out[k] = i[k];
   }
   for (const k of ["content", "new_string", "old_string"]) {
@@ -21,6 +21,8 @@ export interface HookContext {
   audit: AuditLog;
   /** Called on every denial so the orchestrator can count drift attempts. */
   onDeny?: (tool: string, reason: string) => void;
+  /** Called when the agent loads a skill it is allowed to use. */
+  onSkill?: (name: string) => void;
 }
 
 /**
@@ -37,7 +39,10 @@ export function buildHooks(ctx: HookContext): Partial<Record<HookEvent, HookCall
       type: "tool.pre", runId: ctx.runId, stage: ctx.policy.stage, tool: input.tool_name,
       input: auditInput(toolInput), allowed: decision.allow, reason: decision.allow ? undefined : decision.reason,
     });
-    if (decision.allow) return {};
+    if (decision.allow) {
+      if (input.tool_name === "Skill") ctx.onSkill?.(String(toolInput.skill ?? ""));
+      return {};
+    }
     ctx.onDeny?.(input.tool_name, decision.reason);
     return {
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason },
