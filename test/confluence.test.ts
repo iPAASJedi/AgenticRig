@@ -159,10 +159,11 @@ test("delivery dry run previews the story and design pages, with status lines th
   const s = await new Orchestrator(lc, { runner: new DryRunRunner("PLN-20"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("PLN-20");
   assert.equal(s.status, "done", s.reason);
   const preview = JSON.parse(readFileSync(join(runDir(repo, "PLN-20"), "confluence-preview.json"), "utf8")) as { kind: string; title: string; status: string; linkTo: string[] }[];
-  assert.deepEqual(preview.map((e) => e.kind), ["story", "design"]);
+  assert.deepEqual(preview.map((e) => e.kind), ["story", "discovery", "design"]);
   assert.match(preview[0].status, /Specification approved at the spec gate by auto-approve/);
-  assert.match(preview[1].status, /no design gate applies at medium risk/);
-  assert.deepEqual(preview[1].linkTo, ["PLN-20"]);
+  assert.match(preview[1].status, /Discovery notes/);
+  assert.match(preview[2].status, /no design gate applies at medium risk/);
+  assert.deepEqual(preview[2].linkTo, ["PLN-20"]);
 });
 
 test("an approval shows in Jira and Confluence at once, and the next run continues past the gate", async () => {
@@ -185,4 +186,37 @@ test("an approval shows in Jira and Confluence at once, and the next run continu
   assert.equal(s.stages.discovery?.status, "passed", "continued past the spec gate");
   assert.equal(s.gates.spec?.by, "him.lead@example.com");
   assert.equal(readFileSync(join(runDir(repo, "PLN-30"), "audit.jsonl"), "utf8").match(/"type":"gate","runId":"[^"]+","gate":"spec","status":"approved"/g)?.length, 1, "one approval entry");
+});
+
+test("discovery and every ADR get their own pages: discovery under the story, ADRs under the design, all linked from the story", async () => {
+  const lc = config();
+  const repo = tempRepo();
+  await new Orchestrator(lc, { runner: new DryRunRunner("PLN-40"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("PLN-40");
+  mkdirSync(join(repo, "docs/adr"), { recursive: true });
+  writeFileSync(join(repo, "docs/adr/0001-three-outcome-matching-decision.md"), "# 1. Three-outcome matching decision\n\nStatus: Proposed\n\n## Context\nTwins were merged.\n\n## Decision\nMatch, review or create.\n");
+  writeFileSync(join(repo, "docs/adr/0002-request-ids-and-phi-free-logging.md"), "# ADR 0002: Request ids and PHI-free logging\n\nStatus: Proposed\n\n## Decision\nLog request ids, never patient fields.\n");
+  const designPath = join(repo, "docs/agenticrig/PLN-40/design.md");
+  writeFileSync(designPath, readFileSync(designPath, "utf8") + "\nSee docs/adr/0001-three-outcome-matching-decision.md.\n");
+  const site = fakeSite();
+  const orch = () => new Orchestrator(lc, { runner: new DryRunRunner("PLN-40"), gate: new AutoApproveGate(), jira: site.jira, confluence: site.confluence, repo, dryRun: false, log: () => {} });
+  const s = (await orch().publishAll("PLN-40"))!;
+  const page = (prefix: string) => [...site.pages.values()].find((p) => p.title.startsWith(prefix))!;
+  const story = page("PLN-40: Let members"), discovery = page("PLN-40: Discovery"), design = page("PLN-40: Solution design");
+  const adr1 = page("ADR-0001: Three-outcome matching decision");
+  const adr2 = page("ADR-0002: Request ids and PHI-free logging");
+  assert.equal(discovery.parentId, story.id);
+  assert.equal(design.parentId, story.id);
+  assert.equal(adr1.parentId, design.id, "ADRs sit under the design");
+  assert.equal(adr2.parentId, design.id, "ADRs written by the run are found even when the design does not name them");
+  const designText = JSON.stringify(design.adf);
+  assert.match(designText, new RegExp(`/pages/${adr1.id}/`), "design links to its ADR pages");
+  assert.match(designText, new RegExp(`/pages/${adr2.id}/`));
+  assert.doesNotMatch(designText, /Match, review or create/, "ADR text lives on the ADR page, not in the design");
+  assert.match(JSON.stringify(adr1.adf), /Status in the file: Proposed/);
+  for (const g of ["discovery:PLN-40", "adr:0001-three-outcome-matching-decision", "adr:0002-request-ids-and-phi-free-logging", "design:PLN-40", "story:PLN-40"]) assert.ok(site.links.has(`PLN-40|agenticrig:confluence:${g}`), g);
+  assert.equal(Object.keys(s.confluence?.adrs ?? {}).length, 2);
+  const count = site.pages.size, designVersion = design.version;
+  await orch().publishAll("PLN-40");
+  assert.equal(site.pages.size, count, "publishing again updates, never duplicates");
+  assert.equal(design.version, designVersion + 1, "known ADR pages: the design is published once");
 });

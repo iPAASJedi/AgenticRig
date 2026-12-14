@@ -94,7 +94,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 98 tests, no API key needed
+npm run typecheck && npm test # 104 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -210,10 +210,12 @@ With `confluence.enabled`, the harness keeps a page tree in a Confluence space i
 | Plan: `stories` stage passes | `<EPIC>: User stories`: backlog, coverage, every story | the epic page | the epic |
 | Plan: backlog published to Jira | `<STORY>: <title>`: one per story | the user stories page | each story |
 | Deliver: `intake` passes | the story page, updated with the approved spec (planned pages are found through the story's web link, so renames do not duplicate) | where it is, or `parentPageId` | the story |
-| Deliver: `design` passes | `<STORY>: Solution design`: blueprint plus the ADRs it wrote | the story page | the story |
+| Deliver: `discovery` passes | `<STORY>: Discovery`: map, existing rules, golden cases, consumers | the story page | the story |
+| Deliver: `design` passes | `<STORY>: Solution design`: the blueprint, linking to its ADR pages | the story page | the story |
+| Deliver: `design` passes | `ADR-NNNN: <title>` (prefix with `adrTitlePrefix` if repositories share a space), one page per ADR the run wrote or the design names | the design page, or `adrParentPageId` for one ADR log | the story |
 | Any gate approved | the page's status line ("awaiting the design gate", "approved by ... on ...") | | |
 
-Pages are screened like any other output (secrets, PHI) and are not published if anything matches. Publishing is idempotent (pages are found again by web link, then title) and never blocks a run: a Confluence error is logged and audited, and the next update retries. The pull request links the story and design pages. In a dry run, `confluence-preview.json` in the run or plan folder shows what would be published. Edits made directly in Confluence are replaced on the next update; change the source through the pipeline. `doctor` checks the space.
+`agenticrig publish <KEY>` brings a run's pages up to date at any time (for example after turning a page kind on mid-run); approvals made with `agenticrig approve` update the pages' status lines straight away. Pages are screened like any other output (secrets, PHI) and are not published if anything matches. Publishing is idempotent (pages are found again by web link, then title) and never blocks a run: a Confluence error is logged and audited, and the next update retries. The pull request links the story and design pages. In a dry run, `confluence-preview.json` in the run or plan folder shows what would be published. Edits made directly in Confluence are replaced on the next update; change the source through the pipeline. `doctor` checks the space.
 
 ## Guardrails
 

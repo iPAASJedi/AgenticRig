@@ -26,6 +26,7 @@ const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 Usage:
   agenticrig plan <EPIC-KEY> [--brief <file>] [--repo <path>] [--interactive] [--dry-run [--yes]]
                                    requirements -> enhanced epic -> user stories -> Jira, with gates
+  agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs)
   agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]]
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
   agenticrig status <ISSUE-KEY> [--repo <path>]
@@ -143,6 +144,17 @@ async function main(): Promise<number> {
       }
     }
     console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Nothing runs until you continue with: agenticrig ${isPlan ? "plan" : "run"} ${key}${repo !== process.cwd() ? ` --repo ${values.repo ?? repo}` : ""}`);
+    return 0;
+  }
+  if (cmd === "publish") {
+    const lc = loadConfig(configPath);
+    if (!lc.config.confluence?.enabled) { console.error("Confluence is not enabled in the config (confluence.enabled)."); return 2; }
+    const jira = JiraClient.fromEnv(lc.config.jira.baseUrl);
+    const confluence = ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl);
+    const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: false, log: (m) => console.log(m) });
+    const s = await orch.publishAll(key);
+    if (!s) { console.error(`No run for ${key} in ${repo}.`); return 1; }
+    console.log(`Confluence is in step with run ${s.runId}.`);
     return 0;
   }
   if (cmd === "plan") {

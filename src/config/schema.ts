@@ -135,13 +135,19 @@ export const ConfluenceConfig = z.object({
   spaceKey: z.string(),
   /** Page that epic pages go under, and story pages without an epic page. Defaults to the space home page. */
   parentPageId: z.string().optional(),
+  /** Where ADR pages go. Default: under the story's solution design page. Set a page id to keep one ADR log for the space. */
+  adrParentPageId: z.string().optional(),
+  /** Put before "ADR-0001: ..." when several repositories share one space, e.g. "MyHealthApp". */
+  adrTitlePrefix: z.string().optional(),
   /** Which pages to keep. */
   pages: z.object({
     epic: z.boolean().default(true),
     stories: z.boolean().default(true),
     story: z.boolean().default(true),
+    discovery: z.boolean().default(true),
     design: z.boolean().default(true),
-  }).default({ epic: true, stories: true, story: true, design: true }),
+    adr: z.boolean().default(true),
+  }).default({ epic: true, stories: true, story: true, discovery: true, design: true, adr: true }),
 });
 export type ConfluenceConfig = z.infer<typeof ConfluenceConfig>;
 

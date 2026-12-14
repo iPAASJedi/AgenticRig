@@ -14,7 +14,7 @@ import { GitHubRepo } from "../integrations/github/client.js";
 import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
-import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
+import { changedFiles, runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
 import { modelAccessError } from "../agents/modelErrors.js";
 import type { ConfluenceClient } from "../integrations/confluence/client.js";
@@ -373,25 +373,102 @@ export class Orchestrator {
     if (page) s.confluence = { ...s.confluence, story: page };
   }
 
-  /** Architecture page: the blueprint plus the ADRs it wrote, as a child of the story page. */
+  /** Discovery page: what the existing system does, as a child of the story page. */
+  private async publishDiscovery(s: RunState): Promise<void> {
+    const pub = this.publisher(s);
+    const path = artifactPaths(s.issueKey).discovery;
+    if (!pub.enabled("discovery") || !existsSync(join(this.d.repo, path))) return;
+    const st = s.stages.discovery;
+    const page = await pub.publish({
+      kind: "discovery", issueKey: s.issueKey, title: `${s.issueKey}: Discovery`, source: path,
+      status: `Discovery notes, checked by the harness${st?.status === "passed" ? "" : " (stage not finished)"}. No gate of its own: the design builds on them and is approved at the design gate.`,
+      markdown: pageBody(readFileSync(join(this.d.repo, path), "utf8")), parentId: s.confluence?.story?.id, linkTo: [s.issueKey], known: s.confluence?.discovery,
+    });
+    if (page) s.confluence = { ...s.confluence, discovery: page };
+  }
+
+  /** ADR files this run wrote or the design names: files under docs/adr/ changed since the run's base, plus those design.md references. */
+  private adrFiles(s: RunState): string[] {
+    const design = join(this.d.repo, artifactPaths(s.issueKey).design);
+    const named = existsSync(design) ? readFileSync(design, "utf8").match(/docs\/adr\/[\w.-]+\.md/g) ?? [] : [];
+    let changed: string[] = [];
+    try { changed = changedFiles(this.d.repo, s.baseRef).filter((f) => f.status !== "D" && /^docs\/adr\/[^/]+\.md$/.test(f.path)).map((f) => f.path); } catch { /* not a git repo */ }
+    return [...new Set([...changed, ...named])].filter((a) => existsSync(join(this.d.repo, a))).sort();
+  }
+
+  /** "docs/adr/0001-three-outcome-matching.md" with "# 1. Three-outcome matching" -> "ADR-0001: Three-outcome matching". */
+  private adrTitle(path: string): string {
+    const file = path.split("/").pop()!.replace(/\.md$/, "");
+    const num = file.match(/^(\d+)/)?.[1] ?? "";
+    const h1 = readFileSync(join(this.d.repo, path), "utf8").match(/^#\s+(.+)$/m)?.[1] ?? file.replace(/^\d+-/, "").replace(/-/g, " ");
+    const name = h1.replace(/^(ADR[-\s]*)?\d+[.:)\s-]*\s*/i, "").trim();
+    const prefix = this.cfg.confluence?.adrTitlePrefix ? `${this.cfg.confluence.adrTitlePrefix} ` : "";
+    return `${prefix}ADR-${num.padStart(4, "0")}: ${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+  }
+
+  /** One page per ADR, under the design page (or confluence.adrParentPageId for a single ADR log). */
+  private async publishAdrs(s: RunState, adrs: string[]): Promise<void> {
+    const pub = this.publisher(s);
+    if (!pub.enabled("adr")) return;
+    for (const a of adrs) {
+      const text = readFileSync(join(this.d.repo, a), "utf8");
+      const fileStatus = text.match(/^\s*\**Status\**:?\**\s*(\w+)/im)?.[1];
+      const page = await pub.publish({
+        kind: "adr", issueKey: s.issueKey, registryId: a.split("/").pop()!.replace(/\.md$/, ""), title: this.adrTitle(a),
+        status: `${this.gateStatus(s, "design", "Decision")}${fileStatus ? ` Status in the file: ${fileStatus}.` : ""} Recorded by ${s.issueKey}.`,
+        source: a, markdown: pageBody(text), parentId: this.cfg.confluence?.adrParentPageId ?? s.confluence?.design?.id, linkTo: [s.issueKey], known: s.confluence?.adrs?.[a],
+      });
+      if (page) s.confluence = { ...s.confluence, adrs: { ...s.confluence?.adrs, [a]: page } };
+    }
+  }
+
+  /**
+   * Architecture page: the blueprint, with its ADRs as linked child pages (or inline when ADR pages are off).
+   * When an ADR page is new, the design page is published once more so its links point at it.
+   */
   private async publishDesign(s: RunState): Promise<void> {
     const pub = this.publisher(s);
     if (!pub.enabled("design")) return;
     const path = artifactPaths(s.issueKey).design;
     if (!existsSync(join(this.d.repo, path))) return;
     const design = readFileSync(join(this.d.repo, path), "utf8");
-    const adrs = [...new Set(design.match(/docs\/adr\/[\w.-]+\.md/g) ?? [])].filter((a) => existsSync(join(this.d.repo, a)));
-    const markdown = [pageBody(design), ...(adrs.length ? ["", "## Architecture decision records", ""] : []),
-      ...adrs.flatMap((a) => [`### ${a}`, "", pageBody(readFileSync(join(this.d.repo, a), "utf8"), 2), ""])].join("\n");
-    const page = await pub.publish({
+    const adrs = this.adrFiles(s);
+    const adrPages = pub.enabled("adr");
+    const body = () => [pageBody(design), ...(adrs.length ? ["", "## Architecture decision records", ""] : []),
+      ...(adrPages
+        ? adrs.map((a) => { const ref = s.confluence?.adrs?.[a]; return ref ? `- [${this.adrTitle(a)}](${ref.url})` : `- ${this.adrTitle(a)} (\`${a}\`)`; })
+        : adrs.flatMap((a) => [`### ${a}`, "", pageBody(readFileSync(join(this.d.repo, a), "utf8"), 2), ""]))].join("\n");
+    const publishPage = () => pub.publish({
       kind: "design", issueKey: s.issueKey, title: `${s.issueKey}: Solution design`, status: this.gateStatus(s, "design", "Design"),
-      source: [path, ...adrs].join(", "), markdown, parentId: s.confluence?.story?.id, linkTo: [s.issueKey], known: s.confluence?.design,
+      source: [path, ...adrs].join(", "), markdown: body(), parentId: s.confluence?.story?.id, linkTo: [s.issueKey], known: s.confluence?.design,
     });
+    let page = await publishPage();
     if (page) s.confluence = { ...s.confluence, design: page };
+    if (!adrPages || !adrs.length) return;
+    const before = new Set(Object.keys(s.confluence?.adrs ?? {}));
+    await this.publishAdrs(s, adrs);
+    if (page && adrs.some((a) => !before.has(a) && s.confluence?.adrs?.[a])) {
+      page = await publishPage();
+      if (page) s.confluence = { ...s.confluence, design: page };
+    }
+  }
+
+  /** Publish every page the run's artifacts support, e.g. after enabling a page kind mid-run: `agenticrig publish <KEY>`. */
+  async publishAll(issueKey: string): Promise<RunState | null> {
+    const s = loadState(this.d.repo, issueKey);
+    if (!s) return null;
+    this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
+    const item = await this.workItem(issueKey);
+    await this.publishStory(s, item);
+    await this.publishDiscovery(s);
+    await this.publishDesign(s);
+    saveState(this.d.repo, s);
+    return s;
   }
 
   private async afterStage(stage: StageId, s: RunState, item: WorkItem): Promise<void> {
     if (stage === "intake") await this.publishStory(s, item);
+    if (stage === "discovery") await this.publishDiscovery(s);
     if (stage === "design") await this.publishDesign(s);
     if (stage === "build" && !this.d.dryRun) {
       const commit = GitHubRepo.commitAll(this.d.repo, `${s.issueKey}: ${item.summary}\n\nGenerated by AgenticRig run ${s.runId}.`);

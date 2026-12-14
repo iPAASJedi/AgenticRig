@@ -51,7 +51,7 @@ export interface RunState {
   commit?: string;
   pullRequestUrl?: string;
   /** Confluence pages the harness keeps for this story. */
-  confluence?: { story?: PageRef; design?: PageRef };
+  confluence?: { story?: PageRef; discovery?: PageRef; design?: PageRef; adrs?: Record<string, PageRef> };
   startedAt: string;
   updatedAt: string;
 }

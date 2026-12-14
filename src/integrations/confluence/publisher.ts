@@ -8,7 +8,7 @@ import { markdownToAdf } from "../jira/adf.js";
 import type { JiraClient } from "../jira/client.js";
 import type { ConfluenceClient, PageRef } from "./client.js";
 
-export type DocKind = "epic" | "stories" | "story" | "design";
+export type DocKind = "epic" | "stories" | "story" | "discovery" | "design" | "adr";
 
 export interface PublishRequest {
   kind: DocKind;
@@ -26,6 +26,8 @@ export interface PublishRequest {
   linkTo: string[];
   /** Page id from an earlier publish, if known. */
   known?: PageRef;
+  /** For kinds with several pages per issue (ADRs): what makes this page unique, e.g. the ADR file name. Defaults to issueKey. */
+  registryId?: string;
 }
 
 export interface PublisherDeps {
@@ -42,7 +44,7 @@ export interface PublisherDeps {
   log: (m: string) => void;
 }
 
-const LABEL: Record<DocKind, string> = { epic: "Epic", stories: "User stories", story: "Story", design: "Solution design" };
+const LABEL: Record<DocKind, string> = { epic: "Epic", stories: "User stories", story: "Story", discovery: "Discovery", design: "Solution design", adr: "Architecture decision" };
 
 /** Drop the document's own H1 (the page has a title) and optionally push headings down. */
 export function pageBody(md: string, demote = 0): string {
@@ -85,14 +87,14 @@ export class ConfluencePublisher {
     mkdirSync(this.d.evidenceDir, { recursive: true });
     const p = join(this.d.evidenceDir, "confluence-preview.json");
     const all = existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>[]) : [];
-    const i = all.findIndex((e) => e.kind === entry.kind && e.issueKey === entry.issueKey);
+    const i = all.findIndex((e) => e.kind === entry.kind && e.issueKey === entry.issueKey && e.registryId === entry.registryId);
     if (i >= 0) all[i] = entry; else all.push(entry);
     writeFileSync(p, JSON.stringify(all, null, 2));
   }
 
   /** The page this kind of document has for this issue, from the issue's web link. */
-  private async findKnown(kind: DocKind, key: string): Promise<string | undefined> {
-    const link = await this.d.jira?.getRemoteLink(key, ConfluencePublisher.globalId(kind, key)).catch(() => null);
+  private async findKnown(kind: DocKind, key: string, registryId = key): Promise<string | undefined> {
+    const link = await this.d.jira?.getRemoteLink(key, ConfluencePublisher.globalId(kind, registryId)).catch(() => null);
     return link?.url.match(/\/pages\/(\d+)/)?.[1];
   }
 
@@ -107,7 +109,7 @@ export class ConfluencePublisher {
       return undefined;
     }
     if (this.d.dryRun || !this.d.client) {
-      this.preview({ kind: r.kind, issueKey: r.issueKey, title: r.title, status: r.status, parent: r.parentId ?? this.cfg!.parentPageId ?? "space home", linkTo: r.linkTo, chars: markdown.length, at: new Date().toISOString() });
+      this.preview({ kind: r.kind, issueKey: r.issueKey, registryId: r.registryId, title: r.title, status: r.status, parent: r.parentId ?? this.cfg!.parentPageId ?? "space home", linkTo: r.linkTo, chars: markdown.length, at: new Date().toISOString() });
       this.d.audit.write({ type: "confluence.previewed", runId: this.d.runId, kind: r.kind, issue: r.issueKey, title: r.title });
       return undefined;
     }
@@ -115,14 +117,14 @@ export class ConfluencePublisher {
       this.space ??= await this.d.client.space(this.cfg!.spaceKey);
       const adf = markdownToAdf(markdown);
       const message = `AgenticRig ${this.d.runId}: ${r.status}`.slice(0, 250);
-      const knownId = r.known?.id ?? (await this.findKnown(r.kind, r.issueKey));
+      const knownId = r.known?.id ?? (await this.findKnown(r.kind, r.issueKey, r.registryId));
       const existing = (knownId ? await this.d.client.getPage(knownId) : null) ?? (await this.d.client.findPage(this.space.id, r.title));
       const page = existing
         ? await this.d.client.updatePage(existing.id, { title: r.title, adf, message })
         : await this.d.client.createPage({ spaceId: this.space.id, parentId: r.parentId ?? this.cfg!.parentPageId ?? this.space.homepageId, title: r.title, adf });
       for (const key of r.linkTo) {
         await this.d.jira?.upsertRemoteLink(key, {
-          globalId: ConfluencePublisher.globalId(r.kind, r.issueKey), url: page.url,
+          globalId: ConfluencePublisher.globalId(r.kind, r.registryId ?? r.issueKey), url: page.url,
           title: `${LABEL[r.kind]}: ${r.title}`, summary: r.status,
         });
       }
