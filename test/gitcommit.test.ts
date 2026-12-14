@@ -45,3 +45,35 @@ test("pull requests go to the repository the branch is pushed to, whatever GITHU
   const noOrigin = pullRequestTarget(tempRepo(), { owner: "o", repo: "cfg" }, {});
   assert.deepEqual([noOrigin.repo, noOrigin.source, noOrigin.warnings.length], ["cfg", "config", 0]);
 });
+
+test("after the release stage, the release notes are committed and pushed to the pull request branch", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { loadConfig } = await import("../src/config/load.js");
+  const { Orchestrator } = await import("../src/orchestrator/orchestrator.js");
+  const { DryRunRunner } = await import("../src/agents/dryRun.js");
+  const { AutoApproveGate } = await import("../src/gates/gates.js");
+  const { AuditLog } = await import("../src/evidence/audit.js");
+  const { HARNESS_ROOT } = await import("./helpers.js");
+  const repo = tempRepo();
+  const remote = mkdtempSync(join(tmpdir(), "remote-"));
+  execFileSync("git", ["init", "-q", "--bare"], { cwd: remote });
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: repo, encoding: "utf8" }).trim();
+  g("remote", "add", "origin", remote);
+  g("checkout", "-q", "-b", "agenticrig/X-1-notes");
+  mkdirSync(join(repo, "docs", "agenticrig", "X-1"), { recursive: true });
+  writeFileSync(join(repo, "docs", "agenticrig", "X-1", "release-notes.md"), "# Release notes\n\n## Rollback\n\nSet MATCHER=legacy.\n");
+  mkdirSync(join(repo, ".agenticrig", "runs", "X-1"), { recursive: true });
+  writeFileSync(join(repo, ".agenticrig", "runs", "X-1", "state.json"), "{}");
+  const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+  const logs: string[] = [];
+  const orch = new Orchestrator(lc, { runner: new DryRunRunner("X-1"), gate: new AutoApproveGate(), repo, dryRun: false, github: {} as never, log: (m) => logs.push(m) });
+  (orch as unknown as { audit: unknown }).audit = new AuditLog(join(repo, ".agenticrig", "runs", "X-1", "audit.jsonl"));
+  const s = { issueKey: "X-1", runId: "R1", branch: "agenticrig/X-1-notes", pullRequestUrl: "https://github.com/o/r/pull/1" };
+  await (orch as unknown as { afterStage: (st: string, s: unknown, i: unknown) => Promise<void> }).afterStage("release", s, { key: "X-1", summary: "x" });
+  assert.deepEqual(files(repo), ["docs/agenticrig/X-1/release-notes.md"], "notes committed, evidence left out");
+  assert.match(g("log", "-1", "--format=%s"), /^X-1: release notes$/);
+  assert.equal(execFileSync("git", ["log", "-1", "--format=%s", "agenticrig/X-1-notes"], { cwd: remote, encoding: "utf8" }).trim(), "X-1: release notes", "pushed");
+  assert.equal(g("status", "--porcelain", "--", "docs"), "", "nothing left uncommitted");
+  assert.match(logs.join("\n"), /Release notes committed \([0-9a-f]{7}\) and pushed to https:\/\/github.com\/o\/r\/pull\/1/);
+});
