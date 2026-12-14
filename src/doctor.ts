@@ -5,6 +5,7 @@ import { loadConfig, resolveAsset, skillsFor, type LoadedConfig } from "./config
 import { JiraClient } from "./integrations/jira/client.js";
 import { customHeaders, modelAccessError } from "./agents/modelErrors.js";
 import { ConfluenceClient } from "./integrations/confluence/client.js";
+import { pullRequestTarget } from "./integrations/github/client.js";
 import { git } from "./util/exec.js";
 
 /** Pre-flight checks: config, model access, Jira connection, GitHub token, target repo. */
@@ -91,8 +92,10 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
         if (jiraAuthFailed) warn("Confluence answers unauthenticated requests with 404, so this is most likely the same credentials problem as Jira. Fix Jira first.");
       }
     } else ok("Confluence: not enabled (set confluence.enabled in the config to publish epic, story and design pages)");
-    if (e.GITHUB_TOKEN) ok(`GitHub token set (PRs open on ${e.GITHUB_REPOSITORY ?? `${lc.config.github.owner}/${lc.config.github.repo}`})`);
+    const target = pullRequestTarget(repo, lc.config.github, e);
+    if (e.GITHUB_TOKEN) ok(`GitHub token set (pull requests open on ${target.owner}/${target.repo}, from the ${target.source})`);
     else warn("GITHUB_TOKEN not set: the harness will push the branch and print a link to open the PR yourself");
+    for (const w of target.warnings) warn(w);
   }
 
   try {

@@ -4,6 +4,29 @@ import { git } from "../../util/exec.js";
  * Git and GitHub operations owned by the orchestrator. Agents never push or open PRs
  * themselves: `git push` is on the always-denied list in the PreToolUse guard.
  */
+/** owner/repo from a GitHub remote URL (https or ssh), or null for anything else. */
+export function parseGitHubRemote(url: string): { owner: string; repo: string } | null {
+  const m = url.trim().match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
+  return m ? { owner: m[1], repo: m[2] } : null;
+}
+
+/**
+ * Where pull requests go: the GitHub repository the branch is pushed to (the target repo's origin).
+ * Config and GITHUB_REPOSITORY are used only when there is no GitHub origin; a mismatch is reported.
+ */
+export function pullRequestTarget(repoDir: string, config: { owner: string; repo: string }, env: NodeJS.ProcessEnv = process.env): { owner: string; repo: string; source: string; warnings: string[] } {
+  let origin: { owner: string; repo: string } | null = null;
+  try { origin = parseGitHubRemote(git(["remote", "get-url", "origin"], repoDir)); } catch { /* no origin */ }
+  const fromEnv = env.GITHUB_REPOSITORY?.includes("/") ? { owner: env.GITHUB_REPOSITORY.split("/")[0], repo: env.GITHUB_REPOSITORY.split("/")[1] } : null;
+  const same = (a: { owner: string; repo: string } | null, b: { owner: string; repo: string } | null) => !!a && !!b && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
+  const target = origin ?? fromEnv ?? config;
+  const source = origin ? "origin remote" : fromEnv ? "GITHUB_REPOSITORY" : "config";
+  const warnings: string[] = [];
+  if (fromEnv && !same(fromEnv, target)) warnings.push(`GITHUB_REPOSITORY is ${fromEnv.owner}/${fromEnv.repo} but this repository's origin is ${target.owner}/${target.repo}; using origin. Remove GITHUB_REPOSITORY from .env unless you run in GitHub Actions.`);
+  if (!same(config, target)) warnings.push(`github.owner/repo in the config is ${config.owner}/${config.repo} but pull requests go to ${target.owner}/${target.repo} (${source}).`);
+  return { ...target, source, warnings };
+}
+
 export class GitHubRepo {
   constructor(
     readonly owner: string,
@@ -66,7 +89,7 @@ export class GitHubRepo {
       const hint = res.status === 403 || res.status === 404
         ? ` GITHUB_TOKEN cannot open pull requests on ${this.owner}/${this.repo}. A fine-grained token needs this repository under "Repository access" and "Pull requests: Read and write"; a classic token needs the "repo" scope.`
         : "";
-      throw new Error(`GitHub PR creation failed: ${res.status} ${text}.${hint}`);
+      throw new Error(`GitHub PR creation failed: ${res.status} ${text.trim().replace(/\.$/, "")}.${hint}`);
     }
     const pr = (await res.json()) as { html_url: string };
     return { url: pr.html_url, created: true };

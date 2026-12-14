@@ -31,3 +31,17 @@ test("cd into the repository is allowed before an allowed command; cd anywhere e
   assert.equal(run("cd ~ && npm test").allow, false);
   assert.equal(run('cd "/Users/me/SDLC Agent/MyHealthApp" && rm -rf src').allow, false, "the commands after cd are still checked");
 });
+
+test("pull requests go to the repository the branch is pushed to, whatever GITHUB_REPOSITORY says", async () => {
+  const { parseGitHubRemote, pullRequestTarget } = await import("../src/integrations/github/client.js");
+  assert.deepEqual(parseGitHubRemote("https://github.com/iPAASJedi/MyHealthApp.git"), { owner: "iPAASJedi", repo: "MyHealthApp" });
+  assert.deepEqual(parseGitHubRemote("git@github.com:iPAASJedi/MyHealthApp.git"), { owner: "iPAASJedi", repo: "MyHealthApp" });
+  assert.equal(parseGitHubRemote("https://gitlab.com/a/b.git"), null);
+  const repo = tempRepo();
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/iPAASJedi/MyHealthApp.git"], { cwd: repo });
+  const t = pullRequestTarget(repo, { owner: "iPAASJedi", repo: "MyHealthApp" }, { GITHUB_REPOSITORY: "iPAASJedi/AgenticRig" });
+  assert.deepEqual([t.owner, t.repo, t.source], ["iPAASJedi", "MyHealthApp", "origin remote"]);
+  assert.match(t.warnings[0], /GITHUB_REPOSITORY is iPAASJedi\/AgenticRig but this repository's origin is iPAASJedi\/MyHealthApp; using origin/);
+  const noOrigin = pullRequestTarget(tempRepo(), { owner: "o", repo: "cfg" }, {});
+  assert.deepEqual([noOrigin.repo, noOrigin.source, noOrigin.warnings.length], ["cfg", "config", 0]);
+});

@@ -9,7 +9,7 @@ import { DryRunRunner } from "./agents/dryRun.js";
 import { SdkAgentRunner } from "./agents/runner.js";
 import { AuditLog } from "./evidence/audit.js";
 import { AutoApproveGate, FileGate, InteractiveGate, type GateService } from "./gates/gates.js";
-import { GitHubRepo } from "./integrations/github/client.js";
+import { GitHubRepo, pullRequestTarget } from "./integrations/github/client.js";
 import { JiraClient } from "./integrations/jira/client.js";
 import { Orchestrator } from "./orchestrator/orchestrator.js";
 import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/state.js";
@@ -175,7 +175,9 @@ async function main(): Promise<number> {
     const lc = loadConfig(configPath);
     const cfg = lc.config;
     const jira = dryRun ? undefined : JiraClient.fromEnv(cfg.jira.baseUrl);
-    const [owner, name] = (process.env.GITHUB_REPOSITORY ?? `${cfg.github.owner}/${cfg.github.repo}`).split("/");
+    const target = pullRequestTarget(repo, cfg.github);
+    for (const w of target.warnings) console.log(`Note: ${w}`);
+    const [owner, name] = [target.owner, target.repo];
     const github = dryRun ? undefined : new GitHubRepo(owner, name);
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(runDir(repo, key));
     const orch = new Orchestrator(lc, {
