@@ -2,7 +2,7 @@
 
 **Agents bring the power. The rig decides where it goes.**
 
-AgenticRig is an Agentic SDLC harness built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
+AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
 
 > Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
 
