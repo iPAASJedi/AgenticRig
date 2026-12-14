@@ -15,6 +15,7 @@ import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
 import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
+import { checkDesign, specCriteria } from "./designCheck.js";
 import { Budget, type BudgetLevel } from "../budget/budget.js";
 import { currentUser, git } from "../util/exec.js";
 import { gatesFor, maxTier, ruleTier } from "./risk.js";
@@ -102,6 +103,8 @@ export class Orchestrator {
       protectedPaths: allProtectedPaths(this.lc),
       contentSensors: [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)],
       contentValidators: allContentValidators(this.lc),
+      // Tests are written before the code and judge it: the stages after the test stage may read them, never change them.
+      ...(st.id === "build" ? { denyWrite: { globs: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [], reason: "tests are owned by the test stage and the build stage cannot change them. Make the code pass the test; if the test is wrong, say so in your summary." } } : {}),
     };
   }
 
@@ -218,6 +221,14 @@ export class Orchestrator {
         cwd: this.d.repo, issueKey: s.issueKey, baseRef: s.baseRef, allowedScope,
         packSensors: this.lc.packs.flatMap((p) => p.patternSensors), stageScope: policy.writeScope, stageSnapshot: startSnapshot,
       });
+      if (st.id === "design" && res.ok) {
+        const problems = checkDesign(res.structured as DesignOutput, {
+          cwd: this.d.repo, designPath: artifactPaths(s.issueKey).design, criteria: specCriteria(this.d.repo, s.issueKey, s.criteria.map((c) => c.id)),
+          protectedPaths: allProtectedPaths(this.lc), testScope: this.cfg.stages.find((x) => x.id === "test")?.writeScope ?? [],
+        });
+        sensors.results.push({ name: "design-contract", ok: problems.length === 0, optional: false, details: problems.map((x) => `- ${x}`).join("\n") });
+        sensors.ok &&= problems.length === 0;
+      }
       stage.sensors = sensors.results;
       this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
 
@@ -248,7 +259,11 @@ export class Orchestrator {
       s.criteria = o.criteria.map((c) => ({ id: c.id, criterion: c.text, tests: [], covered: false }));
       s.questions = o.questions;
     }
-    if (stage === "design") s.filePlan = (out as DesignOutput).filePlan;
+    if (stage === "design") {
+      const d = out as DesignOutput;
+      s.filePlan = d.filePlan;
+      s.questions = [...s.questions.filter((q) => !q.startsWith("Design: ")), ...(d.openQuestions ?? []).map((q) => `Design: ${q}`)];
+    }
     if (stage === "review") s.criteria = (out as ReviewOutput).criteria;
   }
 

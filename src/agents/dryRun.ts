@@ -47,9 +47,20 @@ export class DryRunRunner implements AgentRunner {
       case "discovery":
         this.write(req, `docs/agenticrig/${k}/discovery.md`, `# Discovery for ${k}\n\nNo legacy rules found (dry run).\n`, denials);
         return { ...base, structured: { summary: "Discovery notes written (dry run)." } };
-      case "design":
-        this.write(req, `docs/agenticrig/${k}/design.md`, `# Design for ${k}\n\nFile plan: src/agenticrig-demo/**, test/agenticrig-demo/**\n`, denials);
-        return { ...base, structured: { filePlan: ["src/agenticrig-demo/**", "test/agenticrig-demo/**"], summary: "Blueprint written (dry run)." } };
+      case "design": {
+        const acs = this.criteria(req).split(", ").filter(Boolean);
+        this.write(req, `docs/agenticrig/${k}/design.md`, [
+          `# Design for ${k}`, "", "## Approach", "", "A single handler module validates the request and returns a result (dry run).", "",
+          "## Acceptance criteria trace", "", "| AC | Design | Files | Test |", "| --- | --- | --- | --- |",
+          ...acs.map((a) => `| ${a} | handler validates and responds | src/agenticrig-demo/handler.js | unit |`), "",
+          "## File plan", "", "| Path | Change | Why | ACs |", "| --- | --- | --- | --- |", `| src/agenticrig-demo/** | create | new handler module | ${acs.join(", ")} |`, "",
+        ].join("\n"), denials);
+        return { ...base, structured: {
+          filePlan: ["src/agenticrig-demo/**"],
+          criteriaTrace: acs.map((a) => ({ criterion: a, approach: "The handler validates the request and returns a result.", files: ["src/agenticrig-demo/handler.js"] })),
+          newDependencies: [], adrs: [], risks: [], openQuestions: [], summary: "Blueprint written (dry run).",
+        } };
+      }
       case "test":
         this.write(req, "test/agenticrig-demo/handler.test.js", `// Tests for ${this.criteria(req)} (dry run placeholder)\n`, denials);
         return { ...base, structured: { summary: "Failing tests written (dry run)." } };

@@ -11,6 +11,8 @@ export interface StagePolicy {
   /** Root of the target repository; nothing outside it may be read or written. */
   cwd: string;
   writeScope: string[];
+  /** Paths this stage may read but never write, even inside its write scope (e.g. tests, for the build stage). */
+  denyWrite?: { globs: string[]; reason: string };
   bashAllow: string[];
   protectedPaths: string[];
   /** Secret sensor plus pack pattern sensors (e.g. PHI). Applied to content before it is written. */
@@ -111,6 +113,7 @@ export function evaluateToolCall(tool: string, input: Record<string, unknown>, p
       }
       if (WRITE_TOOLS.has(tool)) {
         if (policy.writeScope.length === 0) return { allow: false, reason: `Stage "${policy.stage}" is read-only.` };
+        if (policy.denyWrite?.globs.length && picomatch.isMatch(rel, policy.denyWrite.globs, { dot: true })) return { allow: false, reason: `${rel}: ${policy.denyWrite.reason}` };
         if (!picomatch.isMatch(rel, policy.writeScope, { dot: true })) {
           return {
             allow: false,

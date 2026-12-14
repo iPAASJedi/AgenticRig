@@ -23,9 +23,24 @@ export const STAGE_OUTPUT_SCHEMAS: Partial<Record<StageId, Record<string, unknow
   },
   design: {
     type: "object",
-    required: ["filePlan", "summary"],
+    required: ["filePlan", "criteriaTrace", "newDependencies", "adrs", "risks", "openQuestions", "summary"],
     properties: {
-      filePlan: { type: "array", items: { type: "string" }, description: "Repo-relative paths or globs the build stage may change." },
+      filePlan: { type: "array", items: { type: "string" }, description: "Repo-relative paths or narrow globs the build stage may create, modify or delete. No test files, no protected paths." },
+      criteriaTrace: {
+        type: "array",
+        description: "One entry per acceptance criterion id in the spec.",
+        items: {
+          type: "object", required: ["criterion", "approach", "files"],
+          properties: { criterion: { type: "string", description: "AC id, e.g. AC1" }, approach: { type: "string" }, files: { type: "array", items: { type: "string" } } },
+        },
+      },
+      newDependencies: {
+        type: "array",
+        items: { type: "object", required: ["name", "version", "reason"], properties: { name: { type: "string" }, version: { type: "string" }, reason: { type: "string" } } },
+      },
+      adrs: { type: "array", items: { type: "string" }, description: "Paths of ADRs written under docs/adr/." },
+      risks: { type: "array", items: { type: "string" } },
+      openQuestions: { type: "array", items: { type: "string" }, description: "Questions only a person can answer. Empty if none." },
       summary,
     },
   },
@@ -58,5 +73,13 @@ export interface IntakeOutput {
   questions: string[];
   summary: string;
 }
-export interface DesignOutput { filePlan: string[]; summary: string }
+export interface DesignOutput {
+  filePlan: string[];
+  criteriaTrace: { criterion: string; approach: string; files: string[] }[];
+  newDependencies: { name: string; version: string; reason: string }[];
+  adrs: string[];
+  risks: string[];
+  openQuestions: string[];
+  summary: string;
+}
 export interface ReviewOutput { criteria: { id: string; criterion: string; tests: string[]; covered: boolean }[]; summary: string }

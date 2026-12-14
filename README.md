@@ -53,9 +53,10 @@ The **orchestrator is ordinary code**, not an LLM. It owns stage order, gates, r
 
 1. Starts **one Agent SDK session** with that stage's role prompt, tool list, model and turn limit (`permissionMode: "dontAsk"`, so nothing outside the stage's tool list can run).
 2. Runs a **PreToolUse guard** on every tool call: write scope (the design stage's file plan for the build stage), protected paths, command allow-list, and content scans for secrets and pack patterns such as PHI, and pack validators such as FHIR R4 (a write that would add a FHIR validation error is refused). Denials happen *before* the action and hold in any permission mode.
-3. Runs the stage's **sensors** when the agent finishes: tests (red for the test stage, green for build), drift (files outside the plan, deleted tests, `skip`/`only` markers), progress, secrets, pack patterns, and pack sensors such as `fhir-r4`.
-4. If anything fails, it **resumes the same session** with the exact failures ("silent success, verbose failure") and retries, up to `maxAttemptsPerStage`. Then it **escalates** to a person and comments on the Jira issue.
-5. Checks the stage's **gate** if the issue's risk tier requires it. Gates pause the run until a named person approves, or send the stage back with their comment.
+3. For the design stage, checks the **design contract**: every acceptance criterion traced to files; a file plan of exact paths or narrow globs (no `src/**`, no test files, no protected paths); new dependencies matched by a manifest change; listed ADRs written; and the design document's file plan identical to the structured one. The file plan then becomes the build stage's write scope, and the build stage may read tests but never write them.
+4. Runs the stage's **sensors** when the agent finishes: tests (red for the test stage, green for build), drift (files outside the plan, deleted tests, `skip`/`only` markers), progress, secrets, pack patterns, and pack sensors such as `fhir-r4`.
+5. If anything fails, it **resumes the same session** with the exact failures ("silent success, verbose failure") and retries, up to `maxAttemptsPerStage`. Then it **escalates** to a person and comments on the Jira issue.
+6. Checks the stage's **gate** if the issue's risk tier requires it. Gates pause the run until a named person approves, or send the stage back with their comment.
 
 Everything is recorded in a **hash-chained audit log**. The review stage produces a **traceability matrix** (criterion → tests → commit → approvals) that goes into the pull request and the Jira issue.
 
@@ -66,7 +67,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 69 tests, no API key needed
+npm run typecheck && npm test # 74 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
