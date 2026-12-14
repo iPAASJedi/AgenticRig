@@ -147,9 +147,31 @@ export const ConfluenceConfig = z.object({
     discovery: z.boolean().default(true),
     design: z.boolean().default(true),
     adr: z.boolean().default(true),
-  }).default({ epic: true, stories: true, story: true, discovery: true, design: true, adr: true }),
+    /** Delivery report (DORA metrics, time and cost), published when the release gate is approved. */
+    report: z.boolean().default(true),
+  }).default({ epic: true, stories: true, story: true, discovery: true, design: true, adr: true, report: true }),
 });
 export type ConfluenceConfig = z.infer<typeof ConfluenceConfig>;
+
+/** Delivery report written at release approval: DORA metrics plus end-to-end time and cost. */
+export const ReportingConfig = z.object({
+  deliveryReport: z.boolean().default(true),
+  /** Window for repository metrics (deployment frequency, median lead time, rates). */
+  windowDays: z.number().int().min(1).max(365).default(30),
+  /** Optional: include an estimate of human review cost (gate decisions x minutes x rate). */
+  humanHourlyRateUsd: z.number().min(0).optional(),
+  reviewMinutesPerGate: z.number().min(0).default(20),
+  /** Releases that are unplanned fixes, for deployment rework rate. */
+  reworkIssueTypes: z.array(z.string()).default(["Bug"]),
+  reworkLabels: z.array(z.string()).default(["hotfix", "incident-fix"]),
+  /**
+   * Optional JQL finding production incidents caused by a released story; {key} is replaced with its key,
+   * e.g. 'labels = incident AND issue in linkedIssues("{key}")'. Without it, change fail rate and
+   * recovery time are reported as not measured.
+   */
+  incidentJql: z.string().optional(),
+});
+export type ReportingConfig = z.infer<typeof ReportingConfig>;
 
 export const Config = z.object({
   version: z.literal(1),
@@ -205,5 +227,6 @@ export const Config = z.object({
   packs: z.array(z.string()).default([]),
   planning: PlanningConfig.default(PlanningConfig.parse({})),
   confluence: ConfluenceConfig.optional(),
+  reporting: ReportingConfig.default(ReportingConfig.parse({})),
 });
 export type Config = z.infer<typeof Config>;

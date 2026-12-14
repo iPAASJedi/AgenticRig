@@ -10,6 +10,8 @@ export interface WorkItem {
   labels: string[];
   components: string[];
   url: string;
+  /** When the issue was created (ISO). */
+  created?: string;
   /** People's comments, oldest first. Comments the harness wrote are left out. Present only when read. */
   comments?: JiraComment[];
 }
@@ -134,7 +136,7 @@ export class JiraClient {
   }
 
   async getIssue(key: string): Promise<WorkItem> {
-    const fields = "summary,description,issuetype,labels,components,priority,status";
+    const fields = "summary,description,issuetype,labels,components,priority,status,created";
     const r = await this.req<{ key: string; fields: Record<string, any> }>("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`);
     const f = r.fields;
     return {
@@ -147,6 +149,7 @@ export class JiraClient {
       labels: f.labels ?? [],
       components: (f.components ?? []).map((c: { name: string }) => c.name),
       url: `${this.base}/browse/${r.key}`,
+      created: f.created,
     };
   }
 
@@ -164,6 +167,14 @@ export class JiraClient {
     return (r.comments ?? [])
       .map((c) => ({ id: c.id, author: c.author?.displayName ?? "unknown", created: c.created, text: adfToText(c.body).trim() }))
       .sort((a, b) => a.created.localeCompare(b.created));
+  }
+
+  /** Issues matching the JQL with when they were created and resolved (for incident metrics). */
+  async searchIssueDates(jql: string, maxResults = 100): Promise<{ key: string; created: string; resolved?: string }[]> {
+    const r = await this.req<{ issues: { key: string; fields: Record<string, any> }[] }>("POST", "/rest/api/3/search/jql", {
+      jql, maxResults, fields: ["created", "resolutiondate"],
+    });
+    return r.issues.map((i) => ({ key: i.key, created: i.fields.created, resolved: i.fields.resolutiondate ?? undefined }));
   }
 
   /** The raw ADF description, so an update can keep the original content exactly. */

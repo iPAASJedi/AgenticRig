@@ -26,7 +26,8 @@ const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 Usage:
   agenticrig plan <EPIC-KEY> [--brief <file>] [--repo <path>] [--interactive] [--dry-run [--yes]]
                                    requirements -> enhanced epic -> user stories -> Jira, with gates
-  agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs)
+  agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs, delivery report)
+  agenticrig report <ISSUE-KEY> [--repo <path>]    write the delivery report (DORA metrics, time, cost) now; also published at release approval
   agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]]
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
   agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "..." [--repo <path>]
@@ -167,6 +168,16 @@ async function main(): Promise<number> {
       console.error(e instanceof Error ? e.message : String(e));
       return 1;
     }
+  }
+  if (cmd === "report") {
+    const lc = loadConfig(configPath);
+    const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
+    const confluence = jira && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
+    const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: !jira, log: (m) => console.log(m) });
+    const r = await orch.deliveryReport(key);
+    if (!r) { console.error(`No run for ${key} in ${repo}.`); return 1; }
+    console.log(`Delivery report: ${r.markdownPath}${r.state.deliveryReport?.page ? `\nConfluence: ${r.state.deliveryReport.page.url}` : ""}`);
+    return 0;
   }
   if (cmd === "publish") {
     const lc = loadConfig(configPath);

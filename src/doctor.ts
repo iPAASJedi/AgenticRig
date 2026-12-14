@@ -69,6 +69,10 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       ok(lc.config.jira.readComments
         ? `Jira comments: people's comments (up to ${lc.config.jira.maxComments}, not the harness's own) are screened and read by intake, discovery and planning`
         : "Jira comments: not read (jira.readComments is false); decisions must be in the issue description");
+      const rep = lc.config.reporting;
+      ok(rep.deliveryReport
+        ? `Delivery report: at release approval; incidents ${rep.incidentJql ? "from reporting.incidentJql" : "not measured (set reporting.incidentJql for change fail rate)"}; human review cost ${rep.humanHourlyRateUsd !== undefined ? `at $${rep.humanHourlyRateUsd}/h` : "not included"}`
+        : "Delivery report: off (reporting.deliveryReport is false); `agenticrig report <KEY>` still writes it");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       fail(`Jira: ${msg}`);

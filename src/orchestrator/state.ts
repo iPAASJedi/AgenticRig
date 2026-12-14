@@ -56,6 +56,10 @@ export interface RunState {
   pendingAfter?: StageId;
   /** The last rework request (agenticrig rework): the stages after `from` run again with this reason. */
   rework?: { from: StageId; by: string; reason: string; at: string };
+  /** Every rework request, with the run's cost when it was made (to report what rework cost). */
+  reworks?: { from: StageId; by: string; reason: string; at: string; costBefore: number }[];
+  /** The delivery report page, published at release approval. */
+  deliveryReport?: { at: string; json: string; page?: PageRef };
   /** Confluence pages the harness keeps for this story. */
   confluence?: { story?: PageRef; discovery?: PageRef; design?: PageRef; adrs?: Record<string, PageRef> };
   startedAt: string;

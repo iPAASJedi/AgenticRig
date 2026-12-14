@@ -129,6 +129,7 @@ agenticrig plan <EPIC> [--brief <file>] [--interactive] # requirements, epic and
 agenticrig run <KEY> [--repo <path>] [--interactive]   # start or resume a delivery run
 agenticrig approve <KEY> <gate> --by <name> [--reject --comment "..."]
 agenticrig rework <KEY> --from <stage> --by <name> --reason "..."   # send an approved run back to a stage
+agenticrig report <KEY>                                 # delivery report now (also written at release approval)
 agenticrig status <KEY>
 agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
 agenticrig verify-audit <KEY>                           # check the audit hash chain
@@ -226,6 +227,15 @@ With `confluence.enabled`, the harness keeps a page tree in a Confluence space i
 | Any gate approved | the page's status line ("awaiting the design gate", "approved by ... on ...") | | |
 
 `agenticrig publish <KEY>` brings a run's pages up to date at any time (for example after turning a page kind on mid-run); approvals made with `agenticrig approve` update the pages' status lines straight away. Pages are screened like any other output (secrets, PHI) and are not published if anything matches. Publishing is idempotent (pages are found again by web link, then title) and never blocks a run: a Confluence error is logged and audited, and the next update retries. The pull request links the story and design pages. In a dry run, `confluence-preview.json` in the run or plan folder shows what would be published. Edits made directly in Confluence are replaced on the next update; change the source through the pipeline. `doctor` checks the space.
+
+## Delivery report: DORA metrics, time and cost
+
+When the release gate is approved, the harness writes a delivery report and publishes it as a Confluence page under the story page (`<KEY>: Delivery report`), linked from the issue, with a one-line summary comment on the issue. The figures are kept in `.agenticrig/runs/<KEY>/delivery-report.json`, and `agenticrig report <KEY>` writes it at any time.
+
+- **DORA metrics**, for the change and for the repository over `reporting.windowDays` (30): change lead time (first commit on the run's branch to release approval), deployment frequency (release approvals in the window), change fail rate and failed deployment recovery time (only when `reporting.incidentJql` finds incidents linked to released stories; never estimated), and deployment rework rate (releases whose issue type or label marks a fix). AgenticRig approves releases and does not deploy, so release approval stands in for deployment until a deploy event is connected; the page says so.
+- **Time:** agent working time per stage (from the audit log, every attempt and rerun), how long each gate waited for a person, and the time between steps.
+- **Cost:** model spend per stage (from the Agent SDK, including retries and rework), the cost of rework after approval, the story's share of its epic's planning cost, an optional human review estimate (`reporting.humanHourlyRateUsd` x `reviewMinutesPerGate` per gate decision), the end-to-end total, cost per acceptance criterion and budget used.
+- **Pipeline quality** (not DORA): first-pass yield, attempts, guard blocks, gate rejections, reworks and criteria coverage.
 
 ## Guardrails
 

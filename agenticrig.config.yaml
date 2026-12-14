@@ -48,6 +48,16 @@ risk:
     - tier: low
       whenLabels: [docs, chore, low-risk]
 
+# Delivery report at release approval: DORA metrics plus end-to-end time and cost (Confluence page + evidence file).
+reporting:
+  deliveryReport: true
+  windowDays: 30
+  # humanHourlyRateUsd: 120          # include an estimate of human review cost
+  reviewMinutesPerGate: 20
+  reworkIssueTypes: [Bug]
+  reworkLabels: [hotfix, incident-fix]
+  # incidentJql: 'labels = incident AND issue in linkedIssues("{key}")'   # enables change fail rate and recovery time
+
 # Human gates by risk tier (running rigging).
 gates:
   low: []

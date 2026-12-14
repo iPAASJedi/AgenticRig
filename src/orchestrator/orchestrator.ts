@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { allContentValidators, allProtectedPaths, allReadOnlyPaths, resolveAsset, rolePrompt, skillsFor, type LoadedConfig } from "../config/load.js";
@@ -28,6 +28,8 @@ import { currentUser, git } from "../util/exec.js";
 import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
 import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
+import { loadPlan } from "../planning/state.js";
+import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type Incident } from "../reporting/delivery.js";
 
 export interface OrchestratorDeps {
   runner: AgentRunner;
@@ -86,6 +88,7 @@ export class Orchestrator {
       const item = await this.workItem(issueKey);
       if (gate === "spec") await this.publishStory(s, item);
       if (gate === "design") await this.publishDesign(s);
+      if (gate === "release") await this.publishDeliveryReport(s, item);
     } else {
       await this.comment(issueKey, `Gate "${gate}" rejected by ${d.by}: ${d.comment ?? "(no comment)"}. The ${stage} stage will be reworked with this feedback when the run is next started.`);
     }
@@ -122,6 +125,7 @@ export class Orchestrator {
     if (s.pendingAfter && later.some((x) => x.id === s.pendingAfter)) delete s.pendingAfter;
     s.validationPosted = (s.validationPosted ?? []).filter((x) => !later.some((st) => st.id === x));
     s.rework = { from, by, reason, at: new Date().toISOString() };
+    s.reworks = [...(s.reworks ?? []), { ...s.rework, costBefore: s.costUsd }];
     s.status = "changes-requested";
     s.reason = `Rework from ${from} requested by ${by}: ${reason}. Continue with: agenticrig run ${issueKey}`;
     this.audit.write({ type: "run.rework", runId: s.runId, from, by, reason, staled });
@@ -543,8 +547,82 @@ export class Orchestrator {
     await this.publishStory(s, item);
     await this.publishDiscovery(s);
     await this.publishDesign(s);
+    if (s.gates.release?.status === "approved") await this.publishDeliveryReport(s, item);
     saveState(this.d.repo, s);
     return s;
+  }
+
+  /** Build (and publish, where Confluence is on) the delivery report now, whatever the release gate's state: `agenticrig report <KEY>`. */
+  async deliveryReport(issueKey: string): Promise<{ state: RunState; markdownPath: string } | null> {
+    const s = loadState(this.d.repo, issueKey);
+    if (!s) return null;
+    this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
+    await this.publishDeliveryReport(s, await this.workItem(issueKey), true);
+    saveState(this.d.repo, s);
+    return { state: s, markdownPath: join(runDir(this.d.repo, issueKey), "delivery-report.md") };
+  }
+
+  /** Commits on the run's branch since it started, oldest first. */
+  private branchCommits(s: RunState): { sha: string; at: string }[] {
+    try {
+      const out = git(["log", "--reverse", "--format=%H %cI", `${s.baseRef}..${s.branch}`], this.d.repo);
+      return out ? out.split("\n").map((l) => { const [sha, at] = l.split(" "); return { sha, at: new Date(at).toISOString() }; }) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** The story's share of its epic's planning cost, when AgenticRig planned it. */
+  private planningShare(issueKey: string): { epicKey: string; costUsd: number; stories: number } | undefined {
+    const dir = join(this.d.repo, ".agenticrig", "plans");
+    if (!existsSync(dir)) return undefined;
+    for (const epic of readdirSync(dir)) {
+      const p = loadPlan(this.d.repo, epic);
+      const keys = Object.values(p?.published?.stories ?? {});
+      if (p && keys.includes(issueKey)) return { epicKey: p.epicKey, costUsd: p.costUsd, stories: keys.length };
+    }
+    return undefined;
+  }
+
+  /**
+   * Delivery report at release approval: DORA metrics for the change and the repository, time per stage
+   * and gate, and the end-to-end cost. Saved as evidence, published to Confluence under the story page and
+   * linked from the issue. Never blocks the run: a failure is logged and audited.
+   */
+  private async publishDeliveryReport(s: RunState, item: WorkItem, force = false): Promise<void> {
+    const rc = this.cfg.reporting;
+    if (!rc.deliveryReport && !force) return;
+    try {
+      const dir = runDir(this.d.repo, s.issueKey);
+      const releases = repoReleases(this.d.repo);
+      let incidents: Record<string, Incident[]> | undefined;
+      if (rc.incidentJql && this.d.jira && !this.d.dryRun) {
+        incidents = {};
+        for (const key of [...new Set([...releases.map((r) => r.issueKey), s.issueKey])]) {
+          incidents[key] = await this.d.jira.searchIssueDates(rc.incidentJql.replaceAll("{key}", key));
+        }
+      }
+      const report = buildDeliveryReport({
+        state: s, audit: readAudit(join(dir, "audit.jsonl")), item, commits: this.branchCommits(s), releases,
+        planning: this.planningShare(s.issueKey), incidents, stages: this.cfg.stages.map((x) => x.id),
+        runBudgetUsd: this.cfg.budgets.runUsd, cfg: rc, now: new Date().toISOString(),
+      });
+      const md = deliveryReportMarkdown(report, item, { prUrl: s.pullRequestUrl, storyPage: s.confluence?.story?.url, designPage: s.confluence?.design?.url });
+      saveReport(dir, report, md);
+      s.deliveryReport = { ...s.deliveryReport, at: new Date().toISOString(), json: join(".agenticrig", "runs", s.issueKey, "delivery-report.json") };
+      this.audit.write({ type: "report.delivery", runId: s.runId, elapsedHours: report.elapsedHours, changeLeadTimeHours: report.changeLeadTimeHours, modelUsd: report.cost.modelUsd, totalUsd: report.cost.totalUsd });
+      this.d.log(`  Delivery report: ${fmtDuration(report.elapsedHours)} end to end, ${fmtDuration(report.agentHours)} agent time, $${report.cost.totalUsd.toFixed(2)} (${join(".agenticrig", "runs", s.issueKey, "delivery-report.md")})`);
+      const page = await this.publisher(s).publish({
+        kind: "report", issueKey: s.issueKey, title: `${s.issueKey}: Delivery report`,
+        status: s.gates.release?.status === "approved" ? `Release approved by ${s.gates.release.by} on ${s.gates.release.at?.slice(0, 10)}. Figures as of that approval.` : "Interim report: the release gate is not approved yet.",
+        source: `.agenticrig/runs/${s.issueKey}/delivery-report.json`, markdown: pageBody(md), parentId: s.confluence?.story?.id, linkTo: [s.issueKey], known: s.deliveryReport?.page,
+      });
+      if (page) s.deliveryReport.page = page;
+      await this.comment(s.issueKey, `Delivery report: ${fmtDuration(report.elapsedHours)} from run start to release approval (agents ${fmtDuration(report.agentHours)}, waiting for gate decisions ${fmtDuration(report.gateWaitHours)}). Change lead time ${fmtDuration(report.changeLeadTimeHours)}. Model cost $${report.cost.modelUsd.toFixed(2)}, end to end $${report.cost.totalUsd.toFixed(2)}.${page ? ` Report: ${page.url}` : ""}`);
+    } catch (e) {
+      this.audit.write({ type: "report.failed", runId: s.runId, error: String(e).slice(0, 300) });
+      this.d.log(`  (Delivery report not written: ${e instanceof Error ? e.message : e})`);
+    }
   }
 
   /** Run the post-stage step; on failure keep the stage passed, record what is owed, and stop with a clear reason. */
@@ -620,6 +698,7 @@ export class Orchestrator {
       // The page's status line follows the decision.
       if (gate === "spec") await this.publishStory(s, item);
       if (gate === "design") await this.publishDesign(s);
+      if (gate === "release") await this.publishDeliveryReport(s, item);
       return true;
     }
     if (decision.status === "rejected") {

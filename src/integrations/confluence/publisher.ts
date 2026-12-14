@@ -8,7 +8,7 @@ import { markdownToAdf } from "../jira/adf.js";
 import type { JiraClient } from "../jira/client.js";
 import type { ConfluenceClient, PageRef } from "./client.js";
 
-export type DocKind = "epic" | "stories" | "story" | "discovery" | "design" | "adr";
+export type DocKind = "epic" | "stories" | "story" | "discovery" | "design" | "adr" | "report";
 
 export interface PublishRequest {
   kind: DocKind;
@@ -44,7 +44,7 @@ export interface PublisherDeps {
   log: (m: string) => void;
 }
 
-const LABEL: Record<DocKind, string> = { epic: "Epic", stories: "User stories", story: "Story", discovery: "Discovery", design: "Solution design", adr: "Architecture decision" };
+const LABEL: Record<DocKind, string> = { epic: "Epic", stories: "User stories", story: "Story", discovery: "Discovery", design: "Solution design", adr: "Architecture decision", report: "Delivery report" };
 
 /** Drop the document's own H1 (the page has a title) and optionally push headings down. */
 export function pageBody(md: string, demote = 0): string {
