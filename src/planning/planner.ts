@@ -11,6 +11,7 @@ import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { feedbackPrompt, skillsSection } from "../orchestrator/prompt.js";
 import { describeHits, describeSignals, fence, screenInputs } from "../guards/untrusted.js";
+import { modelAccessError } from "../agents/modelErrors.js";
 import { ruleTier } from "../orchestrator/risk.js";
 import { ensureHarnessDir, killed } from "../orchestrator/state.js";
 import { Budget } from "../budget/budget.js";
@@ -279,6 +280,7 @@ export class Planner {
         if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Budget exhausted.");
         const ok = await this.runStage(stage, s, item, children, brief, mcpServers);
         savePlan(repo, s);
+        if (ok === "stop") return this.finish(s);
         if (!ok) {
           const after = s.status as PlanState["status"]; // runStage may have stopped the plan
           if (after === "killed" || after === "budget-stopped") return this.finish(s);
@@ -323,7 +325,7 @@ export class Planner {
     return this.finish(s);
   }
 
-  private async runStage(stage: PlanStageId, s: PlanState, item: WorkItem, children: { key: string; summary: string }[], brief: string, mcpServers: Record<string, McpServerConfig>): Promise<boolean> {
+  private async runStage(stage: PlanStageId, s: PlanState, item: WorkItem, children: { key: string; summary: string }[], brief: string, mcpServers: Record<string, McpServerConfig>): Promise<boolean | "stop"> {
     const st = (s.stages[stage] ??= { status: "pending", attempts: 0, costUsd: 0 });
     const p = this.cfg.planning;
     const role = rolePrompt(this.lc, p.prompts[stage]);
@@ -349,6 +351,15 @@ export class Planner {
       st.skillsUsed = [...new Set([...(st.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
       this.budget.add(res.costUsd);
       if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Budget exhausted."; return false; }
+      const access = modelAccessError(res.error);
+      if (access) {
+        st.status = "pending";
+        s.status = "escalated";
+        s.reason = `Model access: ${access} (API said: ${res.error!.replace(/^Error: /, "").slice(0, 200)})`;
+        this.audit.write({ type: "model.access-error", runId: s.planId, stage, attempt, error: res.error!.slice(0, 300) });
+        this.d.log(`STOPPED: ${s.reason}\nFix it, then run the same command again: the plan resumes at ${stage}.`);
+        return "stop";
+      }
       const results = res.ok ? this.check(stage, res.structured, s) : [];
       st.sensors = results;
       const ok = res.ok && results.every((r) => r.ok);

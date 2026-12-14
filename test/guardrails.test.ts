@@ -150,3 +150,13 @@ test("delivery still runs end to end with every guardrail on", async () => {
   assert.equal(s.status, "done", s.reason);
   assert.equal(s.tier, "medium");
 });
+
+test("additionalReadOnlyPaths extends the defaults: readable, never writable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-ro-"));
+  writeFileSync(join(dir, "agenticrig.config.yaml"), readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace("  readOnlyPaths:", "  additionalReadOnlyPaths: [\"data/synthetic-patients.json\"]\n  readOnlyPaths:"));
+  const ro = allReadOnlyPaths(loadConfig(join(dir, "agenticrig.config.yaml")));
+  assert.ok(ro.includes("CLAUDE.md") && ro.includes("data/synthetic-patients.json"));
+  const policy = { stage: "test", cwd: "/repo", writeScope: ["**"], bashAllow: [], protectedPaths: [], contentSensors: [], denyWrite: [{ globs: ro, reason: "read-only" }] };
+  assert.equal(evaluateToolCall("Read", { file_path: "/repo/data/synthetic-patients.json" }, policy).allow, true);
+  assert.equal(evaluateToolCall("Write", { file_path: "/repo/data/synthetic-patients.json", content: "[]" }, policy).allow, false);
+});

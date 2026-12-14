@@ -16,6 +16,7 @@ import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
 import { runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
+import { modelAccessError } from "../agents/modelErrors.js";
 import type { ConfluenceClient } from "../integrations/confluence/client.js";
 import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
 import { describeHits, describeSignals, screenInputs } from "../guards/untrusted.js";
@@ -62,6 +63,30 @@ export class Orchestrator {
   private transition(key: string, name?: string): Promise<void> {
     if (!this.d.jira || !name || this.d.dryRun) return Promise.resolve();
     return this.d.jira.transition(key, name).then((ok) => { if (!ok) this.d.log(`  (No Jira transition named "${name}")`); }).catch((e) => this.d.log(`  (Jira transition failed: ${e})`));
+  }
+
+  /**
+   * Make a gate decision taken with `agenticrig approve` visible at once: audit entry, Jira comment and,
+   * for an approval, the page status in Confluence. The next run continues from it (a rejection is
+   * applied by that run, which sends the stage back with the comment).
+   */
+  async recordDecision(issueKey: string, gate: GateId, d: { status: "approved" | "rejected"; by: string; at: string; comment?: string }): Promise<void> {
+    const s = loadState(this.d.repo, issueKey);
+    if (!s) return;
+    this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
+    this.audit.write({ type: "gate", runId: s.runId, gate, status: d.status, by: d.by, comment: d.comment, via: "approve" });
+    const stage = this.cfg.stages.find((x) => x.gate === gate)?.id ?? gate;
+    if (d.status === "approved") {
+      s.gates[gate] = { status: "approved", by: d.by, at: d.at };
+      s.reason = `Gate "${gate}" approved by ${d.by}. Continue with: agenticrig run ${issueKey}`;
+      await this.comment(issueKey, `Gate "${gate}" approved by ${d.by}. The run continues from ${stage} when it is next started.`);
+      const item = await this.workItem(issueKey);
+      if (gate === "spec") await this.publishStory(s, item);
+      if (gate === "design") await this.publishDesign(s);
+    } else {
+      await this.comment(issueKey, `Gate "${gate}" rejected by ${d.by}: ${d.comment ?? "(no comment)"}. The ${stage} stage will be reworked with this feedback when the run is next started.`);
+    }
+    saveState(this.d.repo, s);
   }
 
   private async workItem(key: string): Promise<WorkItem> {
@@ -205,6 +230,7 @@ export class Orchestrator {
 
       const passed = await this.runStage(st, s, item, mcpServers, allowedScope);
       saveState(repo, s);
+      if (passed === "stop") return this.finish(s);
       if (!passed) {
         const after = s.status as RunState["status"]; // runStage may have stopped the run
         if (after === "killed" || after === "budget-stopped") return this.finish(s);
@@ -221,7 +247,7 @@ export class Orchestrator {
     return this.finish(s);
   }
 
-  private async runStage(st: StageDef, s: RunState, item: WorkItem, mcpServers: Record<string, McpServerConfig>, allowedScope: string[]): Promise<boolean> {
+  private async runStage(st: StageDef, s: RunState, item: WorkItem, mcpServers: Record<string, McpServerConfig>, allowedScope: string[]): Promise<boolean | "stop"> {
     const stage = (s.stages[st.id] ??= { status: "pending", attempts: 0, costUsd: 0 });
     const policy = this.policy(st, s);
     const role = this.role(st);
@@ -253,6 +279,16 @@ export class Orchestrator {
       stage.skillsUsed = [...new Set([...(stage.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
       this.onBudget(this.budget.add(res.costUsd), s);
       if (this.budget.level() === "breach") { s.status = "budget-stopped"; s.reason = "Run budget exhausted."; return false; }
+      const access = modelAccessError(res.error);
+      if (access) {
+        // Retrying cannot fix the key, workspace, billing or model: stop now, and leave the stage ready to run again.
+        stage.status = "pending";
+        s.status = "escalated";
+        s.reason = `Model access: ${access} (API said: ${res.error!.replace(/^Error: /, "").slice(0, 200)})`;
+        this.audit.write({ type: "model.access-error", runId: s.runId, stage: st.id, attempt, error: res.error!.slice(0, 300) });
+        this.d.log(`STOPPED: ${s.reason}\nFix it, then run the same command again: the run resumes at ${st.id}.`);
+        return "stop";
+      }
 
       if (res.denials.length) this.d.log(`  attempt ${attempt}: guard blocked ${res.denials.length} action(s): ${res.denials[0].reason.split("\n")[0]}`);
       this.applyOutputs(st.id, s, res.structured);

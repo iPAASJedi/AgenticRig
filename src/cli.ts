@@ -38,13 +38,27 @@ Usage:
 Gates: delivery ${GateId.options.filter((g) => !(PLAN_GATES as string[]).includes(g)).join(", ")}; planning ${PLAN_GATES.join(", ")}
 Environment: see .env.example (ANTHROPIC_API_KEY or a cloud provider, JIRA_*, GITHUB_TOKEN).`;
 
+/**
+ * Load the harness .env. Accepts `export NAME=value`, quotes and trailing comments. A variable already
+ * set in the shell wins, unless it is empty (an empty shell variable would otherwise hide the .env value).
+ * Where each value came from is recorded (never the value) so doctor can explain credential problems.
+ */
 function loadDotEnv(root: string): void {
   const p = join(root, ".env");
   if (!existsSync(p)) return;
-  for (const line of readFileSync(p, "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  const sources: Record<string, string> = {};
+  for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!m) continue;
+    let v = m[2];
+    if (/^".*"$|^'.*'$/.test(v)) v = v.slice(1, -1);
+    else v = v.replace(/\s+#.*$/, "");
+    if (!v) continue;
+    const shell = process.env[m[1]];
+    if (shell === undefined || shell === "") { process.env[m[1]] = v; sources[m[1]] = ".env"; }
+    else sources[m[1]] = shell === v ? "shell (same as .env)" : "shell (overrides a different value in .env)";
   }
+  process.env.AGENTICRIG_ENV_SOURCES = JSON.stringify(sources);
 }
 
 async function main(): Promise<number> {
@@ -105,6 +119,8 @@ async function main(): Promise<number> {
   }
   if (cmd === "approve") {
     const gate = GateId.parse(gateArg);
+    // Terminals and chat apps turn quotes into curly ones; an approver's name never contains quote marks.
+    if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
     if (!values.by) { console.error("--by <name> is required: approvals carry a person's identity."); return 2; }
     const isPlan = (PLAN_GATES as string[]).includes(gate);
     const s = isPlan ? loadPlan(repo, key) : loadState(repo, key);
@@ -113,7 +129,20 @@ async function main(): Promise<number> {
       return 3;
     }
     FileGate.decide(isPlan ? planDir(repo, key) : runDir(repo, key), gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
-    console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Continue with: agenticrig ${isPlan ? "plan" : "run"} ${key}`);
+    if (!isPlan && s) {
+      // Show the decision in Jira and Confluence now, not only when the run is next started.
+      try {
+        const lc = loadConfig(configPath);
+        const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
+        const confluence = jira && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
+        const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: !jira, log: (m) => console.log(m) });
+        await orch.recordDecision(key, gate, { status: values.reject ? "rejected" : "approved", by: values.by, at: new Date().toISOString(), comment: values.comment });
+        if (jira) console.log(`Recorded on ${key} in Jira${confluence ? " and Confluence" : ""}.`);
+      } catch (e) {
+        console.log(`Decision saved; Jira and Confluence will show it when the run continues (${e instanceof Error ? e.message : e}).`);
+      }
+    }
+    console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Nothing runs until you continue with: agenticrig ${isPlan ? "plan" : "run"} ${key}${repo !== process.cwd() ? ` --repo ${values.repo ?? repo}` : ""}`);
     return 0;
   }
   if (cmd === "plan") {

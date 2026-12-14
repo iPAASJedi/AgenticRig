@@ -164,3 +164,25 @@ test("delivery dry run previews the story and design pages, with status lines th
   assert.match(preview[1].status, /no design gate applies at medium risk/);
   assert.deepEqual(preview[1].linkTo, ["PLN-20"]);
 });
+
+test("an approval shows in Jira and Confluence at once, and the next run continues past the gate", async () => {
+  const { FileGate } = await import("../src/gates/gates.js");
+  const lc = config();
+  const repo = tempRepo();
+  const gate = () => new FileGate(runDir(repo, "PLN-30"));
+  let s = await new Orchestrator(lc, { runner: new DryRunRunner("PLN-30"), gate: gate(), repo, dryRun: true, log: () => {} }).run("PLN-30");
+  assert.equal(s.status, "waiting-gate");
+  assert.match(s.reason!, /"spec"/);
+  const site = fakeSite();
+  FileGate.decide(runDir(repo, "PLN-30"), "spec", { status: "approved", by: "him.lead@example.com" });
+  await new Orchestrator(lc, { runner: new DryRunRunner("PLN-30"), gate: gate(), jira: site.jira, confluence: site.confluence, repo, dryRun: false, log: () => {} })
+    .recordDecision("PLN-30", "spec", { status: "approved", by: "him.lead@example.com", at: "2026-12-14T16:30:00Z" });
+  assert.ok(site.calls.includes("POST /rest/api/3/issue/PLN-30/comment"), "Jira comment posted");
+  const page = [...site.pages.values()].find((p) => p.title.startsWith("PLN-30: "))!;
+  assert.match(JSON.stringify(page.adf), /Specification approved at the spec gate by him.lead@example.com on 2026-12-14/);
+  assert.ok(site.links.has("PLN-30|agenticrig:confluence:story:PLN-30"));
+  s = await new Orchestrator(lc, { runner: new DryRunRunner("PLN-30"), gate: gate(), repo, dryRun: true, log: () => {} }).run("PLN-30");
+  assert.equal(s.stages.discovery?.status, "passed", "continued past the spec gate");
+  assert.equal(s.gates.spec?.by, "him.lead@example.com");
+  assert.equal(readFileSync(join(runDir(repo, "PLN-30"), "audit.jsonl"), "utf8").match(/"type":"gate","runId":"[^"]+","gate":"spec","status":"approved"/g)?.length, 1, "one approval entry");
+});

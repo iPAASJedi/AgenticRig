@@ -157,7 +157,7 @@ export function resolveAsset(configRoot: string, p: string): string {
 
 /** Paths every agent may read but no agent may write: from config plus every enabled pack. */
 export function allReadOnlyPaths(lc: LoadedConfig): string[] {
-  return [...lc.config.guardrails.readOnlyPaths, ...lc.packs.flatMap((p) => p.readOnlyPaths)];
+  return [...lc.config.guardrails.readOnlyPaths, ...lc.config.guardrails.additionalReadOnlyPaths, ...lc.packs.flatMap((p) => p.readOnlyPaths)];
 }
 
 /** Every protected path: from config plus every enabled pack. */

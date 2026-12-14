@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { loadConfig, resolveAsset, skillsFor, type LoadedConfig } from "./config/load.js";
 import { JiraClient } from "./integrations/jira/client.js";
+import { customHeaders, modelAccessError } from "./agents/modelErrors.js";
 import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { git } from "./util/exec.js";
 
@@ -34,7 +35,27 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
   }
 
   const e = process.env;
-  if (e.ANTHROPIC_API_KEY) ok("model access: ANTHROPIC_API_KEY set");
+  let jiraAuthFailed = false;
+  const sources = JSON.parse(e.AGENTICRIG_ENV_SOURCES ?? "{}") as Record<string, string>;
+  const from = (k: string) => (e[k] ? sources[k] ?? "shell" : "not set");
+  ok(`credentials: ${["ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_BASE_URL", "GITHUB_TOKEN", "GITHUB_REPOSITORY"].map((k) => `${k} ${from(k)}`).join("; ")}`);
+  for (const [k, v] of Object.entries(sources)) if (v.startsWith("shell (overrides")) warn(`${k} is set in your shell and overrides .env. Run: unset ${k}`);
+  if (e.ANTHROPIC_API_KEY) {
+    // A real call (listing models costs nothing) catches wrong keys, workspace-less keys and billing before a run does.
+    try {
+      const base = (e.ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/+$/, "");
+      const res = await fetch(`${base}/v1/models?limit=1`, { headers: { "x-api-key": e.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", ...customHeaders(e) }, signal: AbortSignal.timeout(15000) });
+      if (res.ok) ok(`model access: API key accepted${customHeaders(e)["anthropic-workspace-id"] ? ` (workspace ${customHeaders(e)["anthropic-workspace-id"]})` : ""}`);
+      else {
+        const text = (await res.text().catch(() => "")).slice(0, 300);
+        fail(`model access: API returned ${res.status}: ${text}`);
+        const hint = modelAccessError(`API Error: ${res.status} ${text}`);
+        if (hint) warn(hint);
+      }
+    } catch (err) {
+      warn(`model access: key set, but the API could not be reached (${err instanceof Error ? err.message : err})`);
+    }
+  }
   else if (e.CLAUDE_CODE_USE_BEDROCK === "1") ok("model access: Amazon Bedrock (CLAUDE_CODE_USE_BEDROCK=1)");
   else if (e.CLAUDE_CODE_USE_VERTEX === "1") ok("model access: Google Vertex AI (CLAUDE_CODE_USE_VERTEX=1)");
   else if (e.CLAUDE_CODE_USE_FOUNDRY === "1") ok("model access: Microsoft Foundry (CLAUDE_CODE_USE_FOUNDRY=1)");
@@ -45,7 +66,10 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       const me = await JiraClient.fromEnv(lc.config.jira.baseUrl).myself();
       ok(`Jira ${e.JIRA_BASE_URL || lc.config.jira.baseUrl}: signed in as ${me.displayName}`);
     } catch (err) {
-      fail(`Jira: ${err instanceof Error ? err.message : err}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      fail(`Jira: ${msg}`);
+      if (/-> 401/.test(msg)) warn("Jira rejected the credentials. JIRA_EMAIL must be the Atlassian login that created the token; use a classic API token (id.atlassian.com > Security > Create API token, not 'with scopes'); no quotes or spaces in .env.");
+      jiraAuthFailed = /-> 40[13]/.test(msg);
     }
     if (lc.packs.some((p) => p.contentValidators.includes("fhir-r4"))) {
       ok("FHIR R4: built-in checks on (pre-write guard and fhir-r4 sensor)");
@@ -64,6 +88,7 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
         ok(`Confluence: space ${cf.spaceKey} (id ${sp.id}); pages under ${cf.parentPageId ?? `home page ${sp.homepageId}`}; publishing ${Object.entries(cf.pages).filter(([, v]) => v).map(([k]) => k).join(", ")}`);
       } catch (err) {
         fail(`Confluence space ${cf.spaceKey}: ${err instanceof Error ? err.message : err}`);
+        if (jiraAuthFailed) warn("Confluence answers unauthenticated requests with 404, so this is most likely the same credentials problem as Jira. Fix Jira first.");
       }
     } else ok("Confluence: not enabled (set confluence.enabled in the config to publish epic, story and design pages)");
     if (e.GITHUB_TOKEN) ok(`GitHub token set (PRs open on ${e.GITHUB_REPOSITORY ?? `${lc.config.github.owner}/${lc.config.github.repo}`})`);

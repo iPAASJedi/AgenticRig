@@ -122,6 +122,8 @@ export const Guardrails = z.object({
     "prompts/**", "packs/**", "agenticrig.config.yaml",
     ".github/**", ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", "CODEOWNERS",
   ]),
+  /** Added to readOnlyPaths without restating the defaults, e.g. seed data that agents read but a person changes. */
+  additionalReadOnlyPaths: z.array(z.string()).default([]),
 });
 
 /** Living documentation in Confluence, written by the harness (never by agents) as stages pass. */
