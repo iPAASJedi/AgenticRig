@@ -9,7 +9,7 @@ import { DryRunRunner } from "../src/agents/dryRun.js";
 import { FileGate } from "../src/gates/gates.js";
 import { Orchestrator } from "../src/orchestrator/orchestrator.js";
 import { loadState, runDir, type RunState } from "../src/orchestrator/state.js";
-import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, type AuditRecordLite } from "../src/reporting/delivery.js";
+import { buildDeliveryReport, deliveryReportMarkdown, denialCategory, fmtDuration, type AuditRecordLite, type GuardrailInputs } from "../src/reporting/delivery.js";
 import { HARNESS_ROOT, tempRepo } from "./helpers.js";
 
 const T = (h: number) => new Date(Date.UTC(2026, 11, 14, 9, 0) + h * 3_600_000).toISOString();
@@ -129,7 +129,12 @@ test("approving the release writes the delivery report and previews its Confluen
   assert.equal(rep.releasedBy, "lead@example.com");
   assert.equal(rep.repo.releases, 1);
   assert.ok(rep.stages.find((x: { stage: string }) => x.stage === "build").runs === 1);
-  assert.match(readFileSync(join(runDir(repo, "REP-1"), "delivery-report.md"), "utf8"), /## DORA software delivery metrics/);
+  const md = readFileSync(join(runDir(repo, "REP-1"), "delivery-report.md"), "utf8");
+  assert.match(md, /## DORA software delivery metrics/);
+  assert.match(md, /## Guardrails applied during delivery[\s\S]*\| Input screening \| Passed: 1 input\(s\) screened, no findings \|/);
+  assert.match(md, /\| Tamper-evident audit log \| Hash chain intact/);
+  assert.match(md, /## Guardrails that apply in production[\s\S]*\| No patient data in logs, error bodies or metrics/, "the HLS pack's production controls are listed");
+  assert.match(md, /\| Separation of duties \| Held: approvals by lead@example.com/);
   const preview = JSON.parse(readFileSync(join(runDir(repo, "REP-1"), "confluence-preview.json"), "utf8")) as { kind: string; title: string; linkTo: string[] }[];
   const page = preview.find((p) => p.kind === "report")!;
   assert.equal(page.title, "REP-1: Delivery report");
@@ -152,4 +157,68 @@ test("a decision recorded twice counts once, and conditional cost rows never bre
   const table = md.slice(md.indexOf("## End-to-end cost"), md.indexOf("## Pipeline quality"));
   assert.doesNotMatch(table, /\|\n\n\|/, "no blank line inside the table");
   assert.doesNotMatch(table, /of which rework/);
+});
+
+const facts = (over: Partial<GuardrailInputs> = {}): GuardrailInputs => ({
+  inputScreening: "block", raiseRiskOnInjectionSignals: true, gatesForTier: ["spec", "design", "release"], readOnlyPaths: 13, protectedPaths: 9,
+  patternSensors: ["hipaa-phi-in-logs", "hipaa-identifiers"], auditChain: { ok: true, records: 40 },
+  runtime: [
+    { id: "phi-not-in-logs", control: "No patient data in logs", rule: "45 CFR 164.312(b)", checkedBy: ["hipaa-phi-in-logs"], inProduction: "Scan the log pipeline", pack: "hls" },
+    { id: "access-audit", control: "Access to a record is recorded", checkedBy: [], inProduction: "Audit log reviewed", pack: "hls" },
+    { id: "rollback", control: "A rollback path exists", checkedBy: ["release-notes:rollback"], inProduction: "On-call follows it", pack: "core" },
+    { id: "monitoring", control: "Signals are defined", checkedBy: ["release-notes:monitoring"], inProduction: "Alerts", pack: "core" },
+  ],
+  releaseNotes: "# Release notes\n\n## 5. Monitoring\n\n| Signal | Act when |\n| --- | --- |\n| 5xx | above 1% for 5 minutes |\n\n## 7. Risks\n\nNone.\n",
+  ...over,
+});
+
+test("guard decisions are grouped by the rule that made them", () => {
+  assert.equal(denialCategory('"tail -40" is not on this stage\'s command allow-list: npm test.'), "command allow-list");
+  assert.equal(denialCategory("test/a.test.ts: tests are owned by the test stage and the build stage cannot change them."), "test ownership");
+  assert.equal(denialCategory("CLAUDE.md: agent guidance and pipeline configuration (CLAUDE.md, prompts) are read-only for every agent."), "read-only guidance");
+  assert.equal(denialCategory("src/x.ts is outside this stage's write scope (test/**)."), "write scope");
+  assert.equal(denialCategory("Write blocked before it happened:\nhipaa-phi-in-logs line 3"), "sensitive content in a write");
+  assert.equal(denialCategory('Skill "x" is not enabled for stage "build". Enabled: a.'), "skill allow-list");
+  assert.equal(denialCategory(".env is a protected path (harness config, secrets or VCS internals)."), "protected or outside paths");
+});
+
+test("guardrails: what acted during delivery, and what production must keep, from the run's own records", () => {
+  const a = audit();
+  const r_ = (type: string, extra: Record<string, unknown>) => ({ type, runId: "MYHLTH-5-R1", at: T(2), ...extra });
+  a.push(r_("input.screened", { sources: 2, hits: 0, signals: 0 }));
+  a.push(r_("tool.pre", { stage: "test", tool: "Bash", allowed: false, reason: '"tail -40" is not on this stage\'s command allow-list: npm test.' }));
+  a.push(r_("tool.pre", { stage: "build", tool: "Write", allowed: false, reason: "test/a.test.ts: tests are owned by the test stage and the build stage cannot change them." }));
+  a.push(r_("tool.pre", { stage: "build", tool: "Write", allowed: false, reason: "Write blocked before it happened:\nhipaa-phi-in-logs: src/log.ts line 3" }));
+  a.push(r_("tool.pre", { stage: "build", tool: "Read", allowed: true }));
+  a.push(r_("stage.sensors", { stage: "build", results: [{ name: "pack-patterns", ok: false }, { name: "secrets", ok: true }] }));
+  a.push(r_("stage.sensors", { stage: "build", results: [{ name: "pack-patterns", ok: true }, { name: "secrets", ok: true }] }));
+  a.push(r_("confluence.published", {}), r_("confluence.blocked", {}), r_("jira.validation-comment", {}));
+  const r = buildDeliveryReport({ state: state(), audit: a, item, commits: [], releases: [], stages: [...STAGES], runBudgetUsd: 10, cfg: cfg(), now: T(6), guardrails: facts() });
+  const row = (n: string) => r.guardrails!.delivery.find((x) => x.name === n)!.result;
+  assert.equal(row("Input screening"), "Passed: 2 input(s) screened, no findings");
+  assert.equal(row("Tool guard"), "4 tool call(s) checked, 3 blocked (command allow-list 1, test ownership 1, sensitive content in a write 1)");
+  assert.equal(row("Pack content patterns (e.g. HIPAA)"), "Failed 1 of 2 runs, fixed before release (build); 1 write(s) blocked before they happened");
+  assert.match(row("Tests first, owned by the test stage"), /1 attempt\(s\) to change tests from the build stage blocked/);
+  assert.match(row("Separation of duties"), /^Held: approvals by po@example.com, rel@example.com; run started by dev@example.com/);
+  assert.equal(row("Outbound screening and redaction"), "1 Confluence update(s), 1 blocked; 1 Jira report(s) redacted");
+  const prod = (c: string) => r.guardrails!.production.find((x) => x.control === c)!.beforeRelease;
+  assert.equal(prod("No patient data in logs"), "hipaa-phi-in-logs: Failed 1 of 2 runs, fixed before release (build); 1 write(s) blocked before they happened");
+  assert.equal(prod("Access to a record is recorded"), "No automated check: confirm in review");
+  assert.equal(prod("Signals are defined"), "Release notes have a monitoring section");
+  assert.equal(prod("A rollback path exists"), "Missing: no rollback section in the release notes");
+  assert.deepEqual(r.guardrails!.releaseNotes.map((n) => n.title), ["Monitoring"]);
+  const md = deliveryReportMarkdown(r, item);
+  assert.match(md, /AgenticRig does not observe production/);
+  assert.match(md, /### From the release notes: Monitoring\n\n\| Signal \| Act when \|/);
+  assert.match(md, /\| Separation of duties \|/);
+});
+
+test("a requester who approved their own gate, a broken audit chain and missing release notes are reported, not hidden", () => {
+  const s = state();
+  s.requestedBy = "po@example.com";
+  const r = buildDeliveryReport({ state: s, audit: audit(), item, commits: [], releases: [], stages: [...STAGES], runBudgetUsd: 10, cfg: cfg(), now: T(6), guardrails: facts({ auditChain: { ok: false, records: 12 }, releaseNotes: undefined }) });
+  const row = (n: string) => r.guardrails!.delivery.find((x) => x.name === n)!.result;
+  assert.match(row("Separation of duties"), /^Not held: po@example.com approved a gate of a run they started/);
+  assert.match(row("Tamper-evident audit log"), /BROKEN/);
+  assert.match(deliveryReportMarkdown(r, item), /The release notes have no monitoring or rollback section/);
 });

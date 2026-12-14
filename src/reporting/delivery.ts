@@ -41,9 +41,29 @@ export interface ReportInput {
   incidents?: Record<string, Incident[]>;
   stages: StageId[];
   runBudgetUsd: number;
+  /** Facts about the guardrails in force; absent leaves the guardrail sections out. */
+  guardrails?: GuardrailInputs;
   cfg: ReportingConfig;
   now: string;
 }
+
+export interface RuntimeGuardrail { id: string; control: string; rule?: string; checkedBy: string[]; inProduction: string; pack: string }
+
+export interface GuardrailInputs {
+  inputScreening: "block" | "warn" | "off";
+  raiseRiskOnInjectionSignals: boolean;
+  gatesForTier: string[];
+  readOnlyPaths: number;
+  protectedPaths: number;
+  /** Pattern sensors from packs; they run together as the "pack-patterns" check. */
+  patternSensors: string[];
+  runtime: RuntimeGuardrail[];
+  auditChain: { ok: boolean; records: number };
+  releaseNotes?: string;
+}
+
+export interface GuardrailRow { name: string; result: string; how: string }
+export interface ProductionRow { control: string; rule?: string; pack: string; beforeRelease: string; inProduction: string }
 
 export interface StageRow { stage: StageId; status: string; runs: number; attempts: number; agentMinutes: number; costUsd: number; firstPass: boolean }
 export interface GateRow { gate: string; decisions: { status: string; by?: string; requestedAt?: string; decidedAt: string; waitMinutes?: number }[] }
@@ -76,6 +96,7 @@ export interface DeliveryReport {
   };
   thisChangeIsRework: boolean;
   record: ReleaseRecord;
+  guardrails?: { delivery: GuardrailRow[]; production: ProductionRow[]; releaseNotes: { title: string; body: string }[] };
 }
 
 const ms = (a: string, b: string) => new Date(b).getTime() - new Date(a).getTime();
@@ -176,7 +197,10 @@ export function buildDeliveryReport(inp: ReportInput): DeliveryReport {
     recoveryMedianHours = median(Object.values(inp.incidents).flat().filter((i) => i.resolved).map((i) => hours(i.created, i.resolved!)));
   }
 
+  const guardrails = inp.guardrails ? guardrailSections(inp, audit, gateRows) : undefined;
+
   return {
+    guardrails,
     issueKey: s.issueKey, runId: s.runId, releasedAt, releasedBy: s.gates.release?.by,
     elapsedHours, agentHours, gateWaitHours, otherHours,
     storyLeadTimeHours: inp.item.created ? Math.max(0, hours(inp.item.created, releasedAt)) : undefined,
@@ -198,6 +222,113 @@ export function buildDeliveryReport(inp: ReportInput): DeliveryReport {
   };
 }
 
+/** Which kind of guard decision a denial was, from its reason. */
+export function denialCategory(reason: string): string {
+  if (/Skill .*not enabled|full skill name/i.test(reason)) return "skill allow-list";
+  if (/tests are owned by the test stage/i.test(reason)) return "test ownership";
+  if (/agent guidance and pipeline configuration/i.test(reason)) return "read-only guidance";
+  if (/protected path|outside the repository|leaves the repository/i.test(reason)) return "protected or outside paths";
+  if (/write scope|is read-only/i.test(reason)) return "write scope";
+  if (/Write blocked before it happened/i.test(reason)) return "sensitive content in a write";
+  if (/valid FHIR/i.test(reason)) return "FHIR validation on write";
+  if (/allow-list|shell commands|Command substitution|blocked by harness policy/i.test(reason)) return "command allow-list";
+  return "other";
+}
+
+/** Sections in release notes, by heading (numbering dropped). */
+export function noteSections(md: string): { title: string; body: string }[] {
+  const out: { title: string; body: string }[] = [];
+  const parts = md.split(/^## /m).slice(1);
+  for (const p of parts) {
+    const nl = p.indexOf("\n");
+    out.push({ title: p.slice(0, nl < 0 ? undefined : nl).replace(/^\d+[.)]\s*/, "").trim(), body: nl < 0 ? "" : p.slice(nl + 1).trim() });
+  }
+  return out;
+}
+
+function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows: GateRow[]): NonNullable<DeliveryReport["guardrails"]> {
+  const g = inp.guardrails!;
+  const s = inp.state;
+  const of = (type: string) => audit.filter((r) => r.type === type);
+
+  // Checks after each attempt: how often each ran and failed, and on which stages.
+  const checks = new Map<string, { runs: number; fails: number; stages: Set<string> }>();
+  for (const r of of("stage.sensors")) {
+    for (const x of (r.results as { name: string; ok: boolean }[] | undefined) ?? []) {
+      const c = checks.get(x.name) ?? { runs: 0, fails: 0, stages: new Set<string>() };
+      c.runs++; if (!x.ok) c.fails++; if (r.stage) c.stages.add(r.stage);
+      checks.set(x.name, c);
+    }
+  }
+  const denials = of("tool.pre").filter((r) => r.allowed === false).map((r) => String(r.reason ?? ""));
+  const byCat = new Map<string, number>();
+  for (const d of denials) byCat.set(denialCategory(d), (byCat.get(denialCategory(d)) ?? 0) + 1);
+  const cat = (...names: string[]) => names.reduce((n, k) => n + (byCat.get(k) ?? 0), 0);
+  const runs = (n: number) => `${n} run${n === 1 ? "" : "s"}`;
+  const checkResult = (name: string, extraBlocks = 0): string => {
+    const c = checks.get(name);
+    const blocks = extraBlocks ? `; ${extraBlocks} write(s) blocked before they happened` : "";
+    if (!c) return extraBlocks ? `Blocked ${extraBlocks} write(s)` : "Not run in this pipeline";
+    const where = [...c.stages].join(", ");
+    return c.fails ? `Failed ${c.fails} of ${runs(c.runs)}, fixed before release (${where})${blocks}` : `Passed (${runs(c.runs)}: ${where})${blocks}`;
+  };
+  const notes = g.releaseNotes ? noteSections(g.releaseNotes) : [];
+  const noteHas = (word: string) => notes.some((n) => new RegExp(word, "i").test(n.title) && n.body.length > 20);
+
+  const screened = of("input.screened")[0];
+  const signals = of("input.injection-signals").flatMap((r) => (r.signals as unknown[]) ?? []);
+  const inputResult = of("input.blocked").length ? "Blocked a work item with possible sensitive data before any model call"
+    : of("input.warning").length ? "Warned about possible sensitive data (warn mode)"
+      : g.inputScreening === "off" ? "Off"
+        : screened ? `Passed: ${screened.sources} input(s) screened, no findings` : "Passed: no findings recorded";
+  const jiraReads = of("tool.pre").filter((r) => /jira/i.test(String(r.tool)) && r.allowed !== false).length;
+  const approvers = [...new Set(gateRows.flatMap((x) => x.decisions).filter((d) => d.status === "approved").map((d) => d.by).filter(Boolean))] as string[];
+  const separated = !approvers.includes(s.requestedBy);
+  const pages = of("confluence.published").length, blockedPages = of("confluence.blocked").length;
+  const skills = new Set(Object.values(s.stages).flatMap((x) => x?.skillsUsed ?? []));
+  const killed = audit.some((r) => r.type === "run.killed");
+  const categories = [...byCat].map(([k, n]) => `${k} ${n}`).join(", ");
+
+  const delivery: GuardrailRow[] = [
+    { name: "Input screening", result: inputResult, how: `Secrets and patient-data patterns checked in the issue text and comments before any model call (mode: ${g.inputScreening})` },
+    { name: "Prompt-injection signals", result: signals.length ? `${signals.length} signal(s)${g.raiseRiskOnInjectionSignals ? "; run raised to high risk" : ""}` : "None found", how: "Instruction-like text in Jira content raises the run to high risk so every gate applies" },
+    { name: "Risk tier and human gates", result: `${s.tier}: gates ${g.gatesForTier.join(", ") || "none"}`, how: s.tierReasons.join("; ") || "Default tier" },
+    { name: "Untrusted content fenced", result: `Jira text fenced as data in every prompt${jiraReads ? `; ${jiraReads} Jira read(s) fenced and redacted` : ""}`, how: "Content written by people is marked as data, never instructions" },
+    { name: "Tool guard", result: `${of("tool.pre").length} tool call(s) checked, ${denials.length} blocked${categories ? ` (${categories})` : ""}`, how: "Every tool call is checked against the stage's tools, commands, write scope and skills before it runs" },
+    { name: "Write scope, read-only guidance, protected paths", result: `${cat("write scope", "read-only guidance", "protected or outside paths")} write(s) blocked; drift check: ${checkResult("drift")}`, how: `Each stage writes only its own files; ${g.readOnlyPaths} read-only and ${g.protectedPaths} protected path patterns` },
+    { name: "Skills allow-list", result: `${skills.size} skill(s) used${cat("skill allow-list") ? `; ${cat("skill allow-list")} refused` : ""}`, how: "Each stage may load only the skills configured for it" },
+    { name: "Secrets check", result: checkResult("secrets"), how: "Scans every changed file for keys, tokens and passwords" },
+    { name: "Pack content patterns (e.g. HIPAA)", result: g.patternSensors.length ? checkResult("pack-patterns", cat("sensitive content in a write")) : "Not enabled: no pack adds pattern sensors", how: g.patternSensors.length ? `Checked in every changed file and before every write: ${g.patternSensors.join(", ")}` : "Enable a compliance pack (e.g. packs/hls) to add them" },
+    { name: "FHIR R4 validation", result: checkResult("fhir-r4", cat("FHIR validation on write")), how: "FHIR JSON is validated before it is written and after each stage" },
+    { name: "Tests first, owned by the test stage", result: `Red before code: ${checkResult("tests-red")}. Green after: ${checkResult("tests-green")}${cat("test ownership") ? `. ${cat("test ownership")} attempt(s) to change tests from the build stage blocked` : ""}`, how: "Tests fail before the code exists; the build stage cannot change them" },
+    { name: "Design contract", result: checkResult("design-contract"), how: "The design's file plan stays inside agreed paths and covers the spec's criteria" },
+    { name: "Independent review", result: `Review ${s.stages.review?.status ?? "not run"}; ${s.criteria.filter((c) => c.covered).length} of ${s.criteria.length} criteria covered by passing tests`, how: "A separate agent with read-only tools checks the change against the spec" },
+    { name: "Separation of duties", result: separated ? `Held: approvals by ${approvers.join(", ") || "nobody yet"}; run started by ${s.requestedBy}` : `Not held: ${s.requestedBy} approved a gate of a run they started`, how: "Whoever starts a high-risk run cannot approve its gates" },
+    { name: "Harness-only actions", result: `${s.commit ? `Commit ${s.commit.slice(0, 7)}` : "No commit"}${s.pullRequestUrl ? ", pull request" : ""}, Jira and Confluence updates made by the harness after checks`, how: "Agents have no tools to commit, push, or write to Jira or Confluence" },
+    { name: "Outbound screening and redaction", result: `${pages} Confluence update(s), ${blockedPages} blocked; ${of("jira.validation-comment").length} Jira report(s) redacted`, how: "Pages and comments are screened for secrets and patient data before they leave the harness" },
+    { name: "Budget and kill switch", result: `$${s.costUsd.toFixed(2)} of $${inp.runBudgetUsd.toFixed(2)}; kill switch ${killed ? "used" : "not used"}`, how: "The run stops when the budget is spent or a KILL file appears" },
+    { name: "Tamper-evident audit log", result: g.auditChain.ok ? `Hash chain intact (${g.auditChain.records} records)` : "Hash chain BROKEN: investigate before relying on this report", how: "Every action is appended to a hash-chained log" },
+  ];
+
+  const sensorFor = (n: string) => (g.patternSensors.includes(n) ? "pack-patterns" : n);
+  const production: ProductionRow[] = g.runtime.map((r) => {
+    let before: string;
+    if (!r.checkedBy.length) before = "No automated check: confirm in review";
+    else {
+      before = r.checkedBy.map((c) => {
+        const m = c.match(/^release-notes:(.+)$/);
+        if (m) return noteHas(m[1]) ? `Release notes have a ${m[1]} section` : `Missing: no ${m[1]} section in the release notes`;
+        const name = sensorFor(c);
+        const res = checkResult(name, name === "pack-patterns" ? cat("sensitive content in a write") : name === "fhir-r4" ? cat("FHIR validation on write") : 0);
+        return `${c}: ${res}`;
+      }).join("; ");
+    }
+    return { control: r.control, rule: r.rule, pack: r.pack, beforeRelease: before, inProduction: r.inProduction };
+  });
+
+  return { delivery, production, releaseNotes: notes.filter((n) => /monitor|rollback|roll back/i.test(n.title)) };
+}
+
 export function fmtDuration(h: number | undefined): string {
   if (h === undefined || Number.isNaN(h)) return "n/a";
   if (h < 1) return `${Math.round(h * 60)} min`;
@@ -205,6 +336,7 @@ export function fmtDuration(h: number | undefined): string {
   return `${(h / 24).toFixed(1)} days`;
 }
 const usd = (n: number | undefined) => (n === undefined ? "n/a" : `$${n.toFixed(2)}`);
+const cell = (t: string) => t.replace(/\|/g, "\\|").replace(/\n+/g, " ");
 const pct = (n: number | undefined) => (n === undefined ? "n/a" : `${Math.round(n)}%`);
 
 export function deliveryReportMarkdown(r: DeliveryReport, item: { key: string; summary: string; url: string }, extras: { prUrl?: string; storyPage?: string; designPage?: string } = {}): string {
@@ -234,6 +366,27 @@ export function deliveryReportMarkdown(r: DeliveryReport, item: { key: string; s
     small ? `_${r.repo.releases} release(s) in the window: too few to compare with DORA benchmarks. Read these as a baseline._` : "",
     r.storyLeadTimeHours !== undefined ? `Story lead time (Jira issue created to release approval): ${fmtDuration(r.storyLeadTimeHours)}.` : "",
     "",
+    ...(r.guardrails ? [
+      "## Guardrails applied during delivery",
+      "",
+      "What the harness enforced on this change, from the run's audit log and checks.",
+      "",
+      "| Guardrail | Result in this run | How it works |",
+      "| --- | --- | --- |",
+      ...r.guardrails.delivery.map((x) => `| ${x.name} | ${cell(x.result)} | ${cell(x.how)} |`),
+      "",
+      "## Guardrails that apply in production",
+      "",
+      "> AgenticRig does not observe production. These are the controls the released change relies on, with the check that covered each before release and what production must do to keep it.",
+      "",
+      "| Control | Rule | Checked before release | In production |",
+      "| --- | --- | --- | --- |",
+      ...(r.guardrails.production.length ? r.guardrails.production.map((x) => `| ${cell(x.control)} | ${x.rule ?? ""} | ${cell(x.beforeRelease)} | ${cell(x.inProduction)} |`) : ["| No production guardrails are declared by the enabled packs | | | |"]),
+      "",
+      ...(r.guardrails.releaseNotes.length
+        ? r.guardrails.releaseNotes.flatMap((n) => [`### From the release notes: ${n.title}`, "", n.body.replace(/^(#{1,6}) /gm, (_m, h: string) => `${"#".repeat(Math.min(6, h.length + 2))} `), ""])
+        : ["_The release notes have no monitoring or rollback section: production has no agreed signals or way back for this change._", ""]),
+    ] : []),
     "## Time and cost by stage",
     "",
     "| Stage | Status | Runs | Attempts | Agent time | Model cost |",

@@ -39,6 +39,18 @@ export const PackManifest = z.object({
    * Names are skill directories in this pack or another enabled pack.
    */
   stageSkills: z.record(z.string(), z.array(z.string())).default({}),
+  /**
+   * Controls the released software must keep in production, e.g. no patient data in logs. The delivery
+   * report lists them with the check that covered each before release and what production must do.
+   * checkedBy names sensors or pattern sensors, or "release-notes:<word>" for a release-notes section.
+   */
+  runtimeGuardrails: z.array(z.object({
+    id: z.string(),
+    control: z.string(),
+    rule: z.string().optional(),
+    checkedBy: z.array(z.string()).default([]),
+    inProduction: z.string(),
+  })).default([]),
   /** Planning rules the pack adds, e.g. NFR categories every epic must address. */
   planning: z.object({ requiredNfrCategories: z.array(z.string()).default([]) }).default({ requiredNfrCategories: [] }),
 });

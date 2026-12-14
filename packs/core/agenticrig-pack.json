@@ -45,5 +45,39 @@
       "release-runbook",
       "traceability"
     ]
-  }
+  },
+  "runtimeGuardrails": [
+    {
+      "id": "no-secrets",
+      "control": "No secrets in code or configuration",
+      "checkedBy": [
+        "secrets"
+      ],
+      "inProduction": "Secrets come from the platform's secret store; rotate any that are exposed."
+    },
+    {
+      "id": "verified-behaviour",
+      "control": "Every acceptance criterion has a passing test",
+      "checkedBy": [
+        "tests-green"
+      ],
+      "inProduction": "Run the verification checks in the release notes after each deployment."
+    },
+    {
+      "id": "monitoring",
+      "control": "Signals and action thresholds are defined for the change",
+      "checkedBy": [
+        "release-notes:monitoring"
+      ],
+      "inProduction": "Alerts on the thresholds in the release notes, with a named owner."
+    },
+    {
+      "id": "rollback",
+      "control": "A rollback path exists and has a trigger",
+      "checkedBy": [
+        "release-notes:rollback"
+      ],
+      "inProduction": "On-call follows the rollback section of the release notes when a trigger fires."
+    }
+  ]
 }

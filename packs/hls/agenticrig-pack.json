@@ -258,5 +258,60 @@
     "release": [
       "hipaa-breach-response"
     ]
-  }
+  },
+  "runtimeGuardrails": [
+    {
+      "id": "phi-not-in-logs",
+      "control": "No patient data in logs, error bodies or metrics: log request and record ids only",
+      "rule": "45 CFR 164.312(b), 164.502(b)",
+      "checkedBy": [
+        "hipaa-phi-in-logs"
+      ],
+      "inProduction": "Scan the log pipeline for patient fields; any hit is a privacy incident for the privacy office."
+    },
+    {
+      "id": "transmission-security",
+      "control": "ePHI travels only over TLS",
+      "rule": "45 CFR 164.312(e)(1)",
+      "checkedBy": [
+        "hipaa-transmission-security"
+      ],
+      "inProduction": "Enforce TLS 1.2 or later at the gateway or load balancer and refuse plain HTTP."
+    },
+    {
+      "id": "integrity-and-crypto",
+      "control": "Certificate verification stays on; current cryptography for ePHI and secrets",
+      "rule": "45 CFR 164.312(c)(1), 164.312(a)(2)(iv)",
+      "checkedBy": [
+        "hipaa-integrity-and-crypto"
+      ],
+      "inProduction": "Platform crypto policy and certificate expiry monitoring."
+    },
+    {
+      "id": "access-audit",
+      "control": "Access to a patient record is recorded (who, which record, when) without the PHI itself",
+      "rule": "45 CFR 164.312(b)",
+      "checkedBy": [],
+      "inProduction": "Access audit log retained and reviewed by the privacy office."
+    },
+    {
+      "id": "synthetic-data-only",
+      "control": "No real identifiers or contact details in code, tests or fixtures",
+      "rule": "45 CFR 164.514(b)(2)",
+      "checkedBy": [
+        "hipaa-identifiers",
+        "hipaa-contact-details-in-data"
+      ],
+      "inProduction": "Production data is never copied to lower environments without de-identification."
+    },
+    {
+      "id": "fhir-conformance",
+      "control": "FHIR resources the service exchanges conform to R4",
+      "rule": "HL7 FHIR R4",
+      "checkedBy": [
+        "fhir-r4"
+      ],
+      "inProduction": "Validate at the API boundary and reject non-conformant resources."
+    }
+  ]
 }

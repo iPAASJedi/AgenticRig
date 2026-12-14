@@ -29,7 +29,7 @@ import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
 import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
 import { loadPlan } from "../planning/state.js";
-import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type Incident } from "../reporting/delivery.js";
+import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident } from "../reporting/delivery.js";
 
 export interface OrchestratorDeps {
   runner: AgentRunner;
@@ -213,6 +213,7 @@ export class Orchestrator {
       ...(item.comments ?? []).map((c) => ({ source: `jira:${item.key}#comment-${c.id}`, text: c.text })),
     ];
     const f = screenInputs(inputs, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]);
+    this.audit.write({ type: "input.screened", runId: s.runId, mode: g.inputScreening, sources: inputs.length, hits: f.hits.length, signals: f.signals.length });
     if (f.signals.length) {
       this.audit.write({ type: "input.injection-signals", runId: s.runId, signals: f.signals });
       const reason = `input contains instruction-like text (${describeSignals(f.signals)}); every gate applies`;
@@ -562,6 +563,21 @@ export class Orchestrator {
     return { state: s, markdownPath: join(runDir(this.d.repo, issueKey), "delivery-report.md") };
   }
 
+  /** The guardrails in force for this run, for the delivery report. */
+  private guardrailFacts(s: RunState): GuardrailInputs {
+    const g = this.cfg.guardrails;
+    const notes = join(this.d.repo, artifactPaths(s.issueKey).releaseNotes);
+    return {
+      inputScreening: g.inputScreening, raiseRiskOnInjectionSignals: g.raiseRiskOnInjectionSignals,
+      gatesForTier: gatesFor(s.tier, this.cfg.gates),
+      readOnlyPaths: allReadOnlyPaths(this.lc).length, protectedPaths: allProtectedPaths(this.lc).length,
+      patternSensors: this.lc.packs.flatMap((p) => p.patternSensors.map((x) => x.name)),
+      runtime: this.lc.packs.flatMap((p) => p.runtimeGuardrails.map((r) => ({ ...r, pack: p.name }))),
+      auditChain: AuditLog.verify(join(runDir(this.d.repo, s.issueKey), "audit.jsonl")),
+      releaseNotes: existsSync(notes) ? readFileSync(notes, "utf8") : undefined,
+    };
+  }
+
   /** Commits on the run's branch since it started, oldest first. */
   private branchCommits(s: RunState): { sha: string; at: string }[] {
     try {
@@ -606,6 +622,7 @@ export class Orchestrator {
         state: s, audit: readAudit(join(dir, "audit.jsonl")), item, commits: this.branchCommits(s), releases,
         planning: this.planningShare(s.issueKey), incidents, stages: this.cfg.stages.map((x) => x.id),
         runBudgetUsd: this.cfg.budgets.runUsd, cfg: rc, now: new Date().toISOString(),
+        guardrails: this.guardrailFacts(s),
       });
       const md = deliveryReportMarkdown(report, item, { prUrl: s.pullRequestUrl, storyPage: s.confluence?.story?.url, designPage: s.confluence?.design?.url });
       saveReport(dir, report, md);
