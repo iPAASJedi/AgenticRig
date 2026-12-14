@@ -14,9 +14,12 @@ import { GitHubRepo } from "../integrations/github/client.js";
 import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
-import { changedFiles, runSensors, sensorFeedback, snapshot } from "../sensors/runner.js";
+import { changedFiles, runSensors, sensorFeedback, snapshot, type SensorResult } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
 import { modelAccessError } from "../agents/modelErrors.js";
+import { validationReport, type FailedAttempt } from "./validation.js";
+import { redact } from "../guards/untrusted.js";
+import { markdownToAdf } from "../integrations/jira/adf.js";
 import type { ConfluenceClient } from "../integrations/confluence/client.js";
 import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
 import { describeHits, describeSignals, screenInputs } from "../guards/untrusted.js";
@@ -221,6 +224,8 @@ export class Orchestrator {
         const owed = s.pendingAfter === st.id
           || (!this.d.dryRun && cur.status === "passed" && ((st.id === "build" && !s.commit) || (st.id === "review" && !!this.d.github && !s.pullRequestUrl)));
         if (owed && !(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
+        // Report validation results the issue does not have yet (stages that passed before reporting was on).
+        if (cur.status === "passed" && !s.validationPosted?.includes(st.id)) await this.postValidation(st.id, "passed", cur.attempts, cur.sensors ?? [], [], s);
         if (!(await this.checkGate(st, s, item))) return this.finish(s);
         continue;
       }
@@ -258,6 +263,7 @@ export class Orchestrator {
     const startSnapshot = snapshot(this.d.repo, s.baseRef);
     const skills = skillsFor(this.lc, st.id);
     let prompt = taskPrompt(st, item, s, policy.writeScope, skills);
+    const history: FailedAttempt[] = [];
     let resume: string | undefined;
     stage.attempts = 0;
     this.d.log(`- ${st.id}: started (write scope: ${policy.writeScope.join(", ") || "read-only"})`);
@@ -318,16 +324,33 @@ export class Orchestrator {
         stage.summary = (res.structured as { summary?: string } | undefined)?.summary;
         stage.feedback = undefined;
         if (st.id === "intake") stage.artifactHash = sha(join(this.d.repo, artifactPaths(s.issueKey).spec));
+        await this.postValidation(st.id, "passed", attempt, sensors.results, history, s);
         this.d.log(`  ${st.id}: passed on attempt ${attempt} ($${stage.costUsd.toFixed(2)})${stage.skillsUsed?.length ? `, skills: ${stage.skillsUsed.join(", ")}` : ""}`);
         return true;
       }
+      history.push({ attempt, failed: sensors.results.filter((r) => !r.ok && !r.optional), agentError: res.error, denials: res.denials.length });
       const failed = sensors.results.filter((r) => !r.ok && !r.optional).map((r) => r.name);
       this.d.log(`  attempt ${attempt}: not done${res.error ? ` (agent: ${res.error})` : ""}${failed.length ? ` (sensors: ${failed.join(", ")})` : ""}`);
       prompt = feedbackPrompt(sensorFeedback(sensors.results) + (res.error ? `\n\nAgent session ended with: ${res.error}` : ""), res.denials);
       resume = res.sessionId;
     }
     stage.status = "failed";
+    await this.postValidation(st.id, "failed", history.length, stage.sensors ?? [], history, s);
     return false;
+  }
+
+  /** Validation results on the Jira issue, for a stage that passed or failed. Redacted like any other output. */
+  private async postValidation(stage: StageId, outcome: "passed" | "failed", attempts: number, results: SensorResult[], history: FailedAttempt[], s: RunState): Promise<void> {
+    if (!this.cfg.jira.validationComments || !this.d.jira || this.d.dryRun || !this.cfg.jira.postComments) return;
+    const report = validationReport({ stage, outcome, attempts, maxAttempts: this.cfg.budgets.maxAttemptsPerStage, results, history, runId: s.runId });
+    const { text } = redact(report, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]);
+    try {
+      await this.d.jira.addComment(s.issueKey, markdownToAdf(text));
+      s.validationPosted = [...new Set([...(s.validationPosted ?? []), stage])];
+      this.audit.write({ type: "jira.validation-comment", runId: s.runId, stage, outcome });
+    } catch (e) {
+      this.d.log(`  (Jira validation comment failed: ${e})`);
+    }
   }
 
   private applyOutputs(stage: StageId, s: RunState, out: unknown): void {

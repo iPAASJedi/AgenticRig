@@ -112,6 +112,8 @@ export function evaluateToolCall(tool: string, input: Record<string, unknown>, p
         if (!dir.startsWith("~") && !dir.includes("$") && toRepoRelative(policy.cwd, dir) !== null) continue;
         return { allow: false, reason: `"${seg}" leaves the repository. Commands already run in ${policy.cwd}.` };
       }
+      // Trimming output after a pipe ("npm test | tail -40") is harmless when no file is named.
+      if (/^(tail|head)(\s+(-n\s*)?-?\d+)?$/.test(seg)) continue;
       if (!policy.bashAllow.some((prefix) => seg === prefix || seg.startsWith(prefix + " "))) {
         return { allow: false, reason: `"${seg}" is not on this stage's command allow-list: ${policy.bashAllow.join(", ")}.` };
       }

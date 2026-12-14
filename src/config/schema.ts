@@ -169,6 +169,8 @@ export const Config = z.object({
       .object({ start: z.string().optional(), review: z.string().optional(), escalated: z.string().optional() })
       .default({}),
     postComments: z.boolean().default(true),
+    /** Comment the validation results (checks after each stage) on the issue: when a stage passes, and when it fails. */
+    validationComments: z.boolean().default(true),
   }),
   github: z.object({
     owner: z.string(),

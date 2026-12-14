@@ -53,7 +53,21 @@ export class GitHubRepo {
       },
       body: JSON.stringify(p),
     });
-    if (!res.ok) throw new Error(`GitHub PR creation failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
+    if (!res.ok) {
+      const text = (await res.text()).slice(0, 300);
+      // Retrying after a failure part-way: the pull request may already be open.
+      if (res.status === 422 && /already exists/i.test(text)) {
+        const list = await this.f(`https://api.github.com/repos/${this.owner}/${this.repo}/pulls?state=open&head=${encodeURIComponent(`${this.owner}:${p.head}`)}`, {
+          headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+        });
+        const open = list.ok ? ((await list.json()) as { html_url: string }[]) : [];
+        if (open.length) return { url: open[0].html_url, created: false };
+      }
+      const hint = res.status === 403 || res.status === 404
+        ? ` GITHUB_TOKEN cannot open pull requests on ${this.owner}/${this.repo}. A fine-grained token needs this repository under "Repository access" and "Pull requests: Read and write"; a classic token needs the "repo" scope.`
+        : "";
+      throw new Error(`GitHub PR creation failed: ${res.status} ${text}.${hint}`);
+    }
     const pr = (await res.json()) as { html_url: string };
     return { url: pr.html_url, created: true };
   }

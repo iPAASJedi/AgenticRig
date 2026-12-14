@@ -94,7 +94,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 104 tests, no API key needed
+npm run typecheck && npm test # 110 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -199,6 +199,10 @@ packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
 test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)
 ```
+
+## Validation results on the Jira issue
+
+With `jira.validationComments` (on by default), every stage's checks are commented on the issue when the stage finishes: a table of each check (tests red or green, drift, secrets, PHI patterns, FHIR, design contract) with its result, and what earlier attempts got wrong before the agent fixed it. A stage that fails after its last attempt gets the same report, marked as needing a person. Reports are redacted like any other output, and a resumed run posts any it still owes.
 
 ## Confluence: living documentation
 
