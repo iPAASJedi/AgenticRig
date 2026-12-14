@@ -66,6 +66,9 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
     try {
       const me = await JiraClient.fromEnv(lc.config.jira.baseUrl).myself();
       ok(`Jira ${e.JIRA_BASE_URL || lc.config.jira.baseUrl}: signed in as ${me.displayName}`);
+      ok(lc.config.jira.readComments
+        ? `Jira comments: people's comments (up to ${lc.config.jira.maxComments}, not the harness's own) are screened and read by intake, discovery and planning`
+        : "Jira comments: not read (jira.readComments is false); decisions must be in the issue description");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       fail(`Jira: ${msg}`);

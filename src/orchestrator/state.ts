@@ -50,11 +50,13 @@ export interface RunState {
   costUsd: number;
   commit?: string;
   pullRequestUrl?: string;
-  /** Confluence pages the harness keeps for this story. */
   /** Stages whose validation report is on the Jira issue. */
   validationPosted?: StageId[];
   /** A post-stage step (commit, push, pull request) that failed and is retried on the next run. */
   pendingAfter?: StageId;
+  /** The last rework request (agenticrig rework): the stages after `from` run again with this reason. */
+  rework?: { from: StageId; by: string; reason: string; at: string };
+  /** Confluence pages the harness keeps for this story. */
   confluence?: { story?: PageRef; discovery?: PageRef; design?: PageRef; adrs?: Record<string, PageRef> };
   startedAt: string;
   updatedAt: string;

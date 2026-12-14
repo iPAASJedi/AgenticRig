@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadConfig } from "./config/load.js";
-import { GateId } from "./config/schema.js";
+import { GateId, type StageId } from "./config/schema.js";
 import { DryRunRunner } from "./agents/dryRun.js";
 import { SdkAgentRunner } from "./agents/runner.js";
 import { AuditLog } from "./evidence/audit.js";
@@ -29,6 +29,8 @@ Usage:
   agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs)
   agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]]
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
+  agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "..." [--repo <path>]
+                                   send a run back to a stage after its gates were approved; later stages run again
   agenticrig status <ISSUE-KEY> [--repo <path>]
   agenticrig kill [<ISSUE-KEY>] [--repo <path>]     stop runs before their next step
   agenticrig verify-audit <ISSUE-KEY> [--repo <path>]
@@ -66,7 +68,7 @@ async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      repo: { type: "string" }, config: { type: "string" }, by: { type: "string" }, comment: { type: "string" },
+      repo: { type: "string" }, config: { type: "string" }, by: { type: "string" }, comment: { type: "string" }, from: { type: "string" }, reason: { type: "string" },
       reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
@@ -145,6 +147,26 @@ async function main(): Promise<number> {
     }
     console.log(`Gate ${gate} ${values.reject ? "rejected" : "approved"} by ${values.by}. Nothing runs until you continue with: agenticrig ${isPlan ? "plan" : "run"} ${key}${repo !== process.cwd() ? ` --repo ${values.repo ?? repo}` : ""}`);
     return 0;
+  }
+  if (cmd === "rework") {
+    if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
+    if (!key || !values.from || !values.by || !values.reason?.trim()) {
+      console.error('Usage: agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "why"   (every option is required)');
+      return 2;
+    }
+    const lc = loadConfig(configPath);
+    const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
+    const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, repo, dryRun: !jira, log: (m) => console.log(m) });
+    try {
+      const s = await orch.rework(key, values.from as StageId, values.by, values.reason.trim());
+      const again = lc.config.stages.filter((x) => ["pending", "stale"].includes(s.stages[x.id]?.status ?? "pending")).map((x) => x.id);
+      console.log(`${key} goes back to ${values.from}. Runs again: ${again.join(", ")}.${jira ? ` Recorded on ${key} in Jira.` : ""}`);
+      console.log(`Nothing runs until you continue with: agenticrig run ${key}${repo !== process.cwd() ? ` --repo ${values.repo ?? repo}` : ""}`);
+      return 0;
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      return 1;
+    }
   }
   if (cmd === "publish") {
     const lc = loadConfig(configPath);

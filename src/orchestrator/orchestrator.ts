@@ -11,10 +11,10 @@ import { traceabilityMarkdown, writeTraceability } from "../evidence/traceabilit
 import type { GateService } from "../gates/gates.js";
 import type { StagePolicy } from "../guards/policy.js";
 import { GitHubRepo } from "../integrations/github/client.js";
-import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
+import { humanComments, type JiraClient, type WorkItem } from "../integrations/jira/client.js";
 import { JIRA_READ_TOOLS, jiraMcpServer } from "../integrations/jira/mcp.js";
 import { SECRET_SENSOR } from "../sensors/patterns.js";
-import { changedFiles, runSensors, sensorFeedback, snapshot, type SensorResult } from "../sensors/runner.js";
+import { changedFiles, forRework, runSensors, sensorFeedback, snapshot, type SensorResult } from "../sensors/runner.js";
 import { checkDesign, specCriteria } from "./designCheck.js";
 import { modelAccessError } from "../agents/modelErrors.js";
 import { validationReport, type FailedAttempt } from "./validation.js";
@@ -92,8 +92,57 @@ export class Orchestrator {
     saveState(this.d.repo, s);
   }
 
+  /**
+   * Send a run back to an earlier stage after its gates were approved: that stage runs again with the
+   * reason as feedback, every later stage that passed becomes stale (it runs again after it), and the
+   * gates from that stage on are cleared, so each needs a fresh human decision. Nothing is deleted:
+   * the branch, commits and pull request stay and are updated by the stages that run again.
+   */
+  async rework(issueKey: string, from: StageId, by: string, reason: string): Promise<RunState> {
+    const s = loadState(this.d.repo, issueKey);
+    if (!s) throw new Error(`No run for ${issueKey} in this repository. Start one with: agenticrig run ${issueKey}`);
+    const idx = this.cfg.stages.findIndex((x) => x.id === from);
+    if (idx < 0) throw new Error(`Unknown stage "${from}". Stages: ${this.cfg.stages.map((x) => x.id).join(", ")}`);
+    this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
+    const later = this.cfg.stages.slice(idx);
+    const staled: StageId[] = [];
+    for (const st of later) {
+      const cur = s.stages[st.id];
+      if (st.id === from) {
+        s.stages[st.id] = { ...(cur ?? { attempts: 0, costUsd: 0 }), status: "pending", feedback: reason };
+      } else if (cur?.status === "passed" || cur?.status === "failed") {
+        cur.status = "stale";
+        staled.push(st.id);
+      }
+      if (st.gate) {
+        delete s.gates[st.gate as GateId];
+        this.d.gate.reset?.(st.gate as GateId);
+      }
+    }
+    if (s.pendingAfter && later.some((x) => x.id === s.pendingAfter)) delete s.pendingAfter;
+    s.validationPosted = (s.validationPosted ?? []).filter((x) => !later.some((st) => st.id === x));
+    s.rework = { from, by, reason, at: new Date().toISOString() };
+    s.status = "changes-requested";
+    s.reason = `Rework from ${from} requested by ${by}: ${reason}. Continue with: agenticrig run ${issueKey}`;
+    this.audit.write({ type: "run.rework", runId: s.runId, from, by, reason, staled });
+    const gates = later.map((x) => x.gate).filter(Boolean);
+    await this.comment(issueKey, `Rework requested by ${by} from the ${from} stage: ${reason}\nRuns again: ${[from, ...staled].join(", ")}. Gates that need a new decision: ${gates.join(", ") || "none"}. The branch and pull request are kept and updated.`);
+    saveState(this.d.repo, s);
+    return s;
+  }
+
   private async workItem(key: string): Promise<WorkItem> {
-    if (this.d.jira && !this.d.dryRun) return this.d.jira.getIssue(key);
+    if (this.d.jira && !this.d.dryRun) {
+      const item = await this.d.jira.getIssue(key);
+      if (this.cfg.jira.readComments) {
+        try {
+          item.comments = humanComments(await this.d.jira.getComments(key), this.cfg.jira.maxComments);
+        } catch (e) {
+          this.d.log(`  (Could not read Jira comments on ${key}: ${e}. Continuing with the description only.)`);
+        }
+      }
+      return item;
+    }
     const local = join(this.d.repo, ".agenticrig", "issues", `${key}.json`);
     if (existsSync(local)) return JSON.parse(readFileSync(local, "utf8")) as WorkItem;
     return { key, summary: "Dry-run work item", description: "Add a request handler that returns success for valid requests and a validation error otherwise.", issueType: "Story", status: "To Do", labels: [], components: [], url: `local:${key}` };
@@ -155,7 +204,10 @@ export class Orchestrator {
    */
   private async screen(s: RunState, item: WorkItem): Promise<boolean> {
     const g = this.cfg.guardrails;
-    const inputs = [{ source: `jira:${item.key}`, text: [item.summary, item.description, item.labels.join(" "), item.components.join(" ")].join("\n") }];
+    const inputs = [
+      { source: `jira:${item.key}`, text: [item.summary, item.description, item.labels.join(" "), item.components.join(" ")].join("\n") },
+      ...(item.comments ?? []).map((c) => ({ source: `jira:${item.key}#comment-${c.id}`, text: c.text })),
+    ];
     const f = screenInputs(inputs, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]);
     if (f.signals.length) {
       this.audit.write({ type: "input.injection-signals", runId: s.runId, signals: f.signals });
@@ -223,9 +275,9 @@ export class Orchestrator {
         // Finish a post-stage step that failed last time (commit, push, pull request) before moving on.
         const owed = s.pendingAfter === st.id
           || (!this.d.dryRun && cur.status === "passed" && ((st.id === "build" && !s.commit) || (st.id === "review" && !!this.d.github && !s.pullRequestUrl)));
-        if (owed && !(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
         // Report validation results the issue does not have yet (stages that passed before reporting was on).
         if (cur.status === "passed" && !s.validationPosted?.includes(st.id)) await this.postValidation(st.id, "passed", cur.attempts, cur.sensors ?? [], [], s);
+        if (owed && !(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
         if (!(await this.checkGate(st, s, item))) return this.finish(s);
         continue;
       }
@@ -258,6 +310,8 @@ export class Orchestrator {
 
   private async runStage(st: StageDef, s: RunState, item: WorkItem, mcpServers: Record<string, McpServerConfig>, allowedScope: string[]): Promise<boolean | "stop"> {
     const stage = (s.stages[st.id] ??= { status: "pending", attempts: 0, costUsd: 0 });
+    const reworking = stage.status === "stale";
+    const sensorDefs = reworking ? forRework(this.cfg.sensors) : this.cfg.sensors;
     const policy = this.policy(st, s);
     const role = this.role(st);
     const startSnapshot = snapshot(this.d.repo, s.baseRef);
@@ -304,7 +358,7 @@ export class Orchestrator {
       this.applyOutputs(st.id, s, res.structured);
 
       const sensorNames = st.sensors.filter((n) => !(this.d.dryRun && this.cfg.sensors[n]?.type === "command"));
-      const sensors = await runSensors(sensorNames, this.cfg.sensors, {
+      const sensors = await runSensors(sensorNames, sensorDefs, {
         cwd: this.d.repo, issueKey: s.issueKey, baseRef: s.baseRef, allowedScope,
         packSensors: this.lc.packs.flatMap((p) => p.patternSensors), stageScope: policy.writeScope, stageSnapshot: startSnapshot,
       });
@@ -501,7 +555,7 @@ export class Orchestrator {
       saveState(this.d.repo, s);
       return true;
     } catch (e) {
-      const msg = (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 3).join(" ");
+      const msg = (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 3).join(" ").trim().replace(/\.+$/, "");
       s.pendingAfter = stage;
       s.status = "escalated";
       s.reason = `The ${stage} stage passed, but the step after it (${stage === "build" ? "commit" : stage === "review" ? "commit, push and pull request" : "publishing"}) failed: ${msg}. Fix the cause and run again: only that step is retried.`;
@@ -537,7 +591,7 @@ export class Orchestrator {
           body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", ...(s.confluence?.design || s.confluence?.story ? [[s.confluence.story ? `Story: ${s.confluence.story.url}` : "", s.confluence.design ? `Solution design: ${s.confluence.design.url}` : ""].filter(Boolean).join(" | "), ""] : []), "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
         });
         s.pullRequestUrl = pr.url;
-        this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : `  Push done. Open the pull request here: ${pr.url}`);
+        this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : pr.updated ? `  Pull request updated: ${pr.url}` : `  Push done. Pull request: ${pr.url}`);
       }
       await this.comment(s.issueKey, `Review complete. ${uncovered.length ? `Uncovered criteria: ${uncovered.join(", ")}.` : "Every acceptance criterion has a test."}\n${traceabilityMarkdown(tr)}`);
     }

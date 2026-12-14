@@ -128,6 +128,7 @@ Set `ANTHROPIC_API_KEY`, or use a cloud provider: `CLAUDE_CODE_USE_BEDROCK=1`, `
 agenticrig plan <EPIC> [--brief <file>] [--interactive] # requirements, epic and stories; publish to Jira
 agenticrig run <KEY> [--repo <path>] [--interactive]   # start or resume a delivery run
 agenticrig approve <KEY> <gate> --by <name> [--reject --comment "..."]
+agenticrig rework <KEY> --from <stage> --by <name> --reason "..."   # send an approved run back to a stage
 agenticrig status <KEY>
 agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
 agenticrig verify-audit <KEY>                           # check the audit hash chain
@@ -139,6 +140,7 @@ Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` an
 - **Planning gates** are `requirements`, `epic` and `backlog` (requests under `.agenticrig/plans/<EPIC>/gates/`). **Delivery gates** are `spec`, `design`, `merge` and `release`. By default: low risk has none, medium has `spec`, high has `spec`, `design` and `release`. Without `--interactive`, a gate writes a request under `.agenticrig/runs/<KEY>/gates/` and the run pauses; `approve` records the decision and `run` continues.
 - **Separation of duties:** whoever started a high-risk run cannot approve its gates.
 - **Change propagation:** edit `specs/<KEY>.md` and run again. Every downstream stage is marked stale and re-runs, and gates are asked again.
+- **Rework after approval:** `rework <KEY> --from <stage> --by <name> --reason "..."` sends a run back once its gates are approved (a decision changed, or a later finding shows the spec was wrong). That stage runs again with the reason as feedback; every later stage that passed is marked stale and runs again after it; every gate from that stage on is cleared and needs a new decision. The branch, commits and pull request are kept: the pull request gets the new commits and an updated description. On a re-run, "a file changed" and "tests fail before the code" are reported but not required, because the code already exists and changing nothing can be right; tests green, drift, secrets and the review still decide.
 - `--yes` auto-approves gates and is refused unless `--dry-run` is set.
 
 ## Configuration
@@ -203,6 +205,10 @@ test/             node:test suites (guards, sensors, audit, risk, Jira client, H
 ## Validation results on the Jira issue
 
 With `jira.validationComments` (on by default), every stage's checks are commented on the issue when the stage finishes: a table of each check (tests red or green, drift, secrets, PHI patterns, FHIR, design contract) with its result, and what earlier attempts got wrong before the agent fixed it. A stage that fails after its last attempt gets the same report, marked as needing a person. Reports are redacted like any other output, and a resumed run posts any it still owes.
+
+## Decisions in Jira comments
+
+People record decisions where the conversation happens, usually in comments, not by editing the description. With `jira.readComments` (on by default), intake and discovery read people's comments on the issue, and planning reads the epic's. The harness leaves out its own comments (they start with `[AgenticRig]`), keeps the most recent `jira.maxComments` (20), and treats them like the description: screened for secrets and personal data before any model call (a hit stops the run, naming the comment), checked for instruction-like text (which raises the run to high risk), and fenced as data in the prompt. Agents are told that a later comment overrides what came before it, to name the comments they relied on, and to record conflicts as open questions. Later stages work from the approved spec, which carries the decisions, so a person sees every decision at the spec gate before anything is built from it.
 
 ## Confluence: living documentation
 

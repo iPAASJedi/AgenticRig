@@ -36,8 +36,15 @@ test("pull requests: an existing one is reused on retry; a 403 explains the toke
     const r = new GitHubRepo("iPAASJedi", "MyHealthApp", "t", (async (u: string | URL | Request, i?: RequestInit) => f(String(u), i)) as typeof fetch);
     return r.openPullRequest({ head: "agenticrig/X-1", base: "main", title: "t", body: "b", draft: false });
   };
-  const existing = await gh((url, init) => init?.method === "POST" ? reply(422, { message: "Validation Failed", errors: [{ message: "A pull request already exists for iPAASJedi:agenticrig/X-1." }] }) : reply(200, [{ html_url: "https://github.com/iPAASJedi/MyHealthApp/pull/7" }]));
-  assert.deepEqual(existing, { url: "https://github.com/iPAASJedi/MyHealthApp/pull/7", created: false });
+  let patched: { url: string; body: any } | undefined;
+  const existing = await gh((url, init) => {
+    if (init?.method === "POST") return reply(422, { message: "Validation Failed", errors: [{ message: "A pull request already exists for iPAASJedi:agenticrig/X-1." }] });
+    if (init?.method === "PATCH") { patched = { url, body: JSON.parse(String(init.body)) }; return reply(200, {}); }
+    return reply(200, [{ html_url: "https://github.com/iPAASJedi/MyHealthApp/pull/7", number: 7 }]);
+  });
+  assert.deepEqual(existing, { url: "https://github.com/iPAASJedi/MyHealthApp/pull/7", created: false, updated: true });
+  assert.equal(patched?.url, "https://api.github.com/repos/iPAASJedi/MyHealthApp/pulls/7");
+  assert.deepEqual(patched?.body, { title: "t", body: "b" }, "the existing pull request's description is brought up to date");
   await assert.rejects(gh(() => reply(403, { message: "Resource not accessible by personal access token" })), /needs this repository under "Repository access" and "Pull requests: Read and write"/);
 });
 

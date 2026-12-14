@@ -171,6 +171,14 @@ export const Config = z.object({
     postComments: z.boolean().default(true),
     /** Comment the validation results (checks after each stage) on the issue: when a stage passes, and when it fails. */
     validationComments: z.boolean().default(true),
+    /**
+     * Read people's comments on the issue into intake and discovery (and the epic's into planning).
+     * Decisions are often recorded in comments after the description is written. Comments the harness
+     * wrote ("[AgenticRig] ...") are left out; the rest are screened and fenced like the description.
+     */
+    readComments: z.boolean().default(true),
+    /** The most recent human comments to include (oldest first in the prompt). */
+    maxComments: z.number().int().min(1).max(100).default(20),
   }),
   github: z.object({
     owner: z.string(),

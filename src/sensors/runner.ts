@@ -165,6 +165,17 @@ export async function runSensor(name: string, def: SensorDef, ctx: SensorContext
   return { name, optional: def.optional ?? false, ok: problems.length === 0, details: problems.join("\n") };
 }
 
+/**
+ * Sensor definitions for a stage that runs again after a rework. Its earlier work and the code built on it
+ * already exist, so "something changed" (progress) and "tests fail before the code" (expect: fail) cannot be
+ * required: the right answer may be to change nothing, and existing code may already pass. They still run
+ * and are reported, as optional checks. Every other check (tests green, drift, secrets, review) still decides.
+ */
+export function forRework(defs: Record<string, SensorDef>): Record<string, SensorDef> {
+  return Object.fromEntries(Object.entries(defs).map(([n, d]) =>
+    (d.type === "builtin" && d.name === "progress") || (d.type === "command" && d.expect === "fail") ? [n, { ...d, optional: true }] : [n, d]));
+}
+
 /** Run a stage's sensors in order. Required failures make the stage fail. */
 export async function runSensors(names: string[], defs: Record<string, SensorDef>, ctx: SensorContext): Promise<{ ok: boolean; results: SensorResult[] }> {
   const results: SensorResult[] = [];

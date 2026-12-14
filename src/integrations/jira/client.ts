@@ -10,6 +10,38 @@ export interface WorkItem {
   labels: string[];
   components: string[];
   url: string;
+  /** People's comments, oldest first. Comments the harness wrote are left out. Present only when read. */
+  comments?: JiraComment[];
+}
+
+export interface JiraComment {
+  id: string;
+  author: string;
+  created: string;
+  text: string;
+}
+
+/** Every comment the harness writes starts with this marker, so it is never read back as human input. */
+export const HARNESS_MARKER = "[AgenticRig]";
+
+/** True for comments the harness wrote: they start with the marker (bold or not), or carry the epic-enhancement footer. */
+export function isHarnessComment(text: string): boolean {
+  const first = (text.split("\n").find((l) => l.trim()) ?? "").replace(/^[\s*_]+/, "");
+  return first.startsWith(HARNESS_MARKER) || /_?(Enhanced|Planned) by AgenticRig (for|from) /.test(text);
+}
+
+/** People's comments: harness comments removed, the most recent `max` kept, oldest first, each capped in length. */
+export function humanComments(all: JiraComment[], max: number, maxChars = 4000): JiraComment[] {
+  return all
+    .filter((c) => c.text.trim() && !isHarnessComment(c.text))
+    .sort((a, b) => a.created.localeCompare(b.created))
+    .slice(-max)
+    .map((c) => (c.text.length > maxChars ? { ...c, text: c.text.slice(0, maxChars) + "\n[comment shortened]" } : c));
+}
+
+/** Comments as plain text for a prompt fence. */
+export function commentsText(comments: JiraComment[]): string {
+  return comments.map((c) => `--- Comment ${c.id} by ${c.author}, ${c.created.slice(0, 16).replace("T", " ")} ---\n${c.text.trim()}`).join("\n\n");
 }
 
 export interface JiraOptions {
@@ -35,6 +67,17 @@ export function adfToText(node: Adf | null | undefined): string {
       return "- " + inner.join("").trim() + "\n";
     case "codeBlock":
       return "```\n" + inner.join("") + "\n```\n";
+    case "tableRow":
+      return "| " + inner.map((c) => c.trim().replace(/\n+/g, " ")).join(" | ") + " |\n";
+    case "tableCell":
+    case "tableHeader":
+      return inner.join("");
+    case "rule":
+      return "---\n";
+    case "mention":
+      return String(node.attrs?.text ?? "");
+    case "inlineCard":
+      return String(node.attrs?.url ?? "");
     default:
       return inner.join("");
   }
@@ -112,6 +155,15 @@ export class JiraClient {
       jql, maxResults, fields: ["summary", "status"],
     });
     return r.issues.map((i) => ({ key: i.key, summary: i.fields.summary ?? "", status: i.fields.status?.name ?? "" }));
+  }
+
+  /** Comments on the issue, newest first from Jira, returned oldest first as plain text. */
+  async getComments(key: string, maxResults = 100): Promise<JiraComment[]> {
+    const r = await this.req<{ comments: { id: string; created: string; author?: { displayName?: string }; body?: Adf }[] }>(
+      "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=${maxResults}`);
+    return (r.comments ?? [])
+      .map((c) => ({ id: c.id, author: c.author?.displayName ?? "unknown", created: c.created, text: adfToText(c.body).trim() }))
+      .sort((a, b) => a.created.localeCompare(b.created));
   }
 
   /** The raw ADF description, so an update can keep the original content exactly. */

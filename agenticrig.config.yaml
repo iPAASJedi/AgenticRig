@@ -16,6 +16,8 @@ jira:
   baseUrl: https://agenticjedi1.atlassian.net   # override with JIRA_BASE_URL
   # projectKey: ARIG
   postComments: true
+  readComments: true    # intake, discovery and planning read people's comments (decisions); the harness's own are skipped
+  maxComments: 20
   transitions:
     start: In Progress
     review: In Review

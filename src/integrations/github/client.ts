@@ -64,7 +64,7 @@ export class GitHubRepo {
    * Open a pull request with GITHUB_TOKEN. Without a token, returns the compare URL so a
    * person can open it; the merge gate is always a human reviewing that PR.
    */
-  async openPullRequest(p: { head: string; base: string; title: string; body: string; draft: boolean }): Promise<{ url: string; created: boolean }> {
+  async openPullRequest(p: { head: string; base: string; title: string; body: string; draft: boolean }): Promise<{ url: string; created: boolean; updated?: boolean }> {
     if (!this.token) return { url: this.compareUrl(p.base, p.head), created: false };
     const res = await this.f(`https://api.github.com/repos/${this.owner}/${this.repo}/pulls`, {
       method: "POST",
@@ -83,11 +83,23 @@ export class GitHubRepo {
         const list = await this.f(`https://api.github.com/repos/${this.owner}/${this.repo}/pulls?state=open&head=${encodeURIComponent(`${this.owner}:${p.head}`)}`, {
           headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
         });
-        const open = list.ok ? ((await list.json()) as { html_url: string }[]) : [];
-        if (open.length) return { url: open[0].html_url, created: false };
+        const open = list.ok ? ((await list.json()) as { html_url: string; number: number }[]) : [];
+        if (open.length) {
+          // Keep the existing pull request's description in step with the run (coverage, review, links).
+          const upd = await this.f(`https://api.github.com/repos/${this.owner}/${this.repo}/pulls/${open[0].number}`, {
+            method: "PATCH",
+            headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" },
+            body: JSON.stringify({ title: p.title, body: p.body }),
+          }).catch(() => null);
+          return { url: open[0].html_url, created: false, updated: !!upd?.ok };
+        }
       }
+      const needs = res.headers.get("x-accepted-github-permissions");
+      const scopes = res.headers.get("x-oauth-scopes");
+      const kind = scopes !== null ? ` This is a classic token with scopes: ${scopes || "(none)"}.` : " This looks like a fine-grained token.";
       const hint = res.status === 403 || res.status === 404
         ? ` GITHUB_TOKEN cannot open pull requests on ${this.owner}/${this.repo}. A fine-grained token needs this repository under "Repository access" and "Pull requests: Read and write"; a classic token needs the "repo" scope.`
+          + `${needs ? ` GitHub says this request needs: ${needs}.` : ""}${kind}`
         : "";
       throw new Error(`GitHub PR creation failed: ${res.status} ${text.trim().replace(/\.$/, "")}.${hint}`);
     }
