@@ -20,7 +20,9 @@ export class GitHubRepo {
 
   /** Stage everything except harness run state and commit. Returns the new SHA, or null when nothing changed. */
   static commitAll(cwd: string, message: string): string | null {
-    git(["add", "-A", "--", ".", ":(exclude).agenticrig"], cwd);
+    git(["add", "-A"], cwd);
+    // Harness evidence never goes into the change, whether or not the repository ignores it.
+    git(["rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", ".agenticrig"], cwd);
     if (git(["diff", "--cached", "--name-only"], cwd) === "") return null;
     git(["-c", "user.name=AgenticRig", "-c", "user.email=agenticrig@users.noreply.github.com", "commit", "-m", message], cwd);
     return git(["rev-parse", "HEAD"], cwd);

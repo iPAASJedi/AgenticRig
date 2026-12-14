@@ -51,6 +51,8 @@ export interface RunState {
   commit?: string;
   pullRequestUrl?: string;
   /** Confluence pages the harness keeps for this story. */
+  /** A post-stage step (commit, push, pull request) that failed and is retried on the next run. */
+  pendingAfter?: StageId;
   confluence?: { story?: PageRef; discovery?: PageRef; design?: PageRef; adrs?: Record<string, PageRef> };
   startedAt: string;
   updatedAt: string;

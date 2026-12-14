@@ -217,6 +217,10 @@ export class Orchestrator {
       const cur = s.stages[st.id];
       allowedScope.push(...this.scope(st, s));
       if (cur?.status === "passed" || cur?.status === "skipped") {
+        // Finish a post-stage step that failed last time (commit, push, pull request) before moving on.
+        const owed = s.pendingAfter === st.id
+          || (!this.d.dryRun && cur.status === "passed" && ((st.id === "build" && !s.commit) || (st.id === "review" && !!this.d.github && !s.pullRequestUrl)));
+        if (owed && !(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
         if (!(await this.checkGate(st, s, item))) return this.finish(s);
         continue;
       }
@@ -236,7 +240,7 @@ export class Orchestrator {
         if (after === "killed" || after === "budget-stopped") return this.finish(s);
         return this.escalate(s, st.id);
       }
-      await this.afterStage(st.id, s, item);
+      if (!(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
       if (!(await this.checkGate(st, s, item))) return this.finish(s);
     }
 
@@ -464,6 +468,24 @@ export class Orchestrator {
     await this.publishDesign(s);
     saveState(this.d.repo, s);
     return s;
+  }
+
+  /** Run the post-stage step; on failure keep the stage passed, record what is owed, and stop with a clear reason. */
+  private async afterStageSafely(stage: StageId, s: RunState, item: WorkItem): Promise<boolean> {
+    try {
+      await this.afterStage(stage, s, item);
+      if (s.pendingAfter === stage) delete s.pendingAfter;
+      saveState(this.d.repo, s);
+      return true;
+    } catch (e) {
+      const msg = (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 3).join(" ");
+      s.pendingAfter = stage;
+      s.status = "escalated";
+      s.reason = `The ${stage} stage passed, but the step after it (${stage === "build" ? "commit" : stage === "review" ? "commit, push and pull request" : "publishing"}) failed: ${msg}. Fix the cause and run again: only that step is retried.`;
+      this.audit.write({ type: "stage.after-failed", runId: s.runId, stage, error: msg.slice(0, 300) });
+      this.d.log(`STOPPED: ${s.reason}`);
+      return false;
+    }
   }
 
   private async afterStage(stage: StageId, s: RunState, item: WorkItem): Promise<void> {

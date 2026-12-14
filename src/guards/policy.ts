@@ -105,6 +105,13 @@ export function evaluateToolCall(tool: string, input: Record<string, unknown>, p
       if (re.test(command)) return { allow: false, reason: `Command blocked by harness policy (${re.source}).` };
     }
     for (const seg of segments(command)) {
+      // Agents often prefix "cd <repo> &&". Changing into a folder inside the repository is harmless; anything else is not.
+      const cd = seg.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/);
+      if (cd) {
+        const dir = cd[1] ?? cd[2] ?? cd[3];
+        if (!dir.startsWith("~") && !dir.includes("$") && toRepoRelative(policy.cwd, dir) !== null) continue;
+        return { allow: false, reason: `"${seg}" leaves the repository. Commands already run in ${policy.cwd}.` };
+      }
       if (!policy.bashAllow.some((prefix) => seg === prefix || seg.startsWith(prefix + " "))) {
         return { allow: false, reason: `"${seg}" is not on this stage's command allow-list: ${policy.bashAllow.join(", ")}.` };
       }
