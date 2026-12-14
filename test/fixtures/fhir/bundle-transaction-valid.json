@@ -1,0 +1,21 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:7f2b4a1e-3c55-4d2a-9b0e-0c6a1d1e2f30",
+      "resource": { "resourceType": "Patient", "active": true, "name": [{ "family": "Kowalski", "given": ["Jan"] }], "gender": "male" },
+      "request": { "method": "POST", "url": "Patient" }
+    },
+    {
+      "fullUrl": "urn:uuid:0b1f6e52-8a3d-4c7e-a3b4-5d6e7f809a1b",
+      "resource": {
+        "resourceType": "Observation", "status": "preliminary",
+        "code": { "text": "Body weight" },
+        "subject": { "reference": "urn:uuid:7f2b4a1e-3c55-4d2a-9b0e-0c6a1d1e2f30" },
+        "valueQuantity": { "value": 81.4, "unit": "kg" }
+      },
+      "request": { "method": "POST", "url": "Observation" }
+    }
+  ]
+}

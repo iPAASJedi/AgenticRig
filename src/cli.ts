@@ -15,6 +15,7 @@ import { Orchestrator } from "./orchestrator/orchestrator.js";
 import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/state.js";
 import { currentUser } from "./util/exec.js";
 import { doctor } from "./doctor.js";
+import { validateFhirFiles } from "./fhir/cli.js";
 
 const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 
@@ -25,6 +26,8 @@ Usage:
   agenticrig kill [<ISSUE-KEY>] [--repo <path>]     stop runs before their next step
   agenticrig verify-audit <ISSUE-KEY> [--repo <path>]
   agenticrig doctor [--repo <path>] [--config <file>]
+  agenticrig validate-fhir <file...> [--server <base>] [--jar <validator_cli.jar>] [--profile <url>] [--ig <pkg#ver>] [--json]
+                                   FHIR R4 checks; --json prints an OperationOutcome
 
 Gates: ${GateId.options.join(", ")}
 Environment: see .env.example (ANTHROPIC_API_KEY or a cloud provider, JIRA_*, GITHUB_TOKEN).`;
@@ -45,6 +48,7 @@ async function main(): Promise<number> {
       repo: { type: "string" }, config: { type: "string" }, by: { type: "string" }, comment: { type: "string" },
       reject: { type: "boolean" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
+      server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
     },
   });
   const [cmd, key, gateArg] = positionals;
@@ -56,6 +60,12 @@ async function main(): Promise<number> {
   const configPath = values.config ?? (existsSync(join(repo, "agenticrig.config.yaml")) ? join(repo, "agenticrig.config.yaml") : join(harnessRoot, "agenticrig.config.yaml"));
 
   if (cmd === "doctor") return doctor(configPath, repo);
+  if (cmd === "validate-fhir") {
+    return validateFhirFiles(positionals.slice(1), {
+      server: values.server ?? process.env.FHIR_VALIDATE_URL, jar: values.jar ?? process.env.FHIR_VALIDATOR_JAR,
+      profile: values.profile, igs: values.ig, tx: process.env.FHIR_TX, json: !!values.json,
+    });
+  }
   if (cmd === "kill") {
     ensureHarnessDir(repo);
     if (key) mkdirSync(runDir(repo, key), { recursive: true });

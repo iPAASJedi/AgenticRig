@@ -22,9 +22,15 @@ export const SensorDef = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("builtin"),
-    name: z.enum(["secrets", "drift", "file-exists", "patterns", "progress"]),
+    name: z.enum(["secrets", "drift", "file-exists", "patterns", "progress", "fhir-r4"]),
     /** For file-exists: path template, {issue} is replaced with the issue key. */
     path: z.string().optional(),
+    /** For fhir-r4: profile canonical URL passed to $validate / the official validator. */
+    profile: z.string().optional(),
+    /** For fhir-r4: implementation guides for the official validator, e.g. hl7.fhir.us.core#6.1.0. */
+    igs: z.array(z.string()).optional(),
+    /** Optional sensors report but never fail the stage. */
+    optional: z.boolean().optional(),
   }),
 ]);
 export type SensorDef = z.infer<typeof SensorDef>;

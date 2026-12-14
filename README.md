@@ -24,8 +24,8 @@ Jira issue ──> intake ─(spec gate)─> discovery ─> design ─(design ga
 The **orchestrator is ordinary code**, not an LLM. It owns stage order, gates, retries, budgets and the kill switch. For every stage it:
 
 1. Starts **one Agent SDK session** with that stage's role prompt, tool list, model and turn limit (`permissionMode: "dontAsk"`, so nothing outside the stage's tool list can run).
-2. Runs a **PreToolUse guard** on every tool call: write scope (the design stage's file plan for the build stage), protected paths, command allow-list, and content scans for secrets and pack patterns such as PHI. Denials happen *before* the action and hold in any permission mode.
-3. Runs the stage's **sensors** when the agent finishes: tests (red for the test stage, green for build), drift (files outside the plan, deleted tests, `skip`/`only` markers), progress, secrets, pack patterns.
+2. Runs a **PreToolUse guard** on every tool call: write scope (the design stage's file plan for the build stage), protected paths, command allow-list, and content scans for secrets and pack patterns such as PHI, and pack validators such as FHIR R4 (a write that would add a FHIR validation error is refused). Denials happen *before* the action and hold in any permission mode.
+3. Runs the stage's **sensors** when the agent finishes: tests (red for the test stage, green for build), drift (files outside the plan, deleted tests, `skip`/`only` markers), progress, secrets, pack patterns, and pack sensors such as `fhir-r4`.
 4. If anything fails, it **resumes the same session** with the exact failures ("silent success, verbose failure") and retries, up to `maxAttemptsPerStage`. Then it **escalates** to a person and comments on the Jira issue.
 5. Checks the stage's **gate** if the issue's risk tier requires it. Gates pause the run until a named person approves, or send the stage back with their comment.
 
@@ -38,10 +38,13 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 45 tests, no API key needed
+npm run typecheck && npm test # 60 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
+
+# Check FHIR R4 files by hand (exit code 1 on errors; --json prints an OperationOutcome):
+npx tsx src/cli.ts validate-fhir test/fixtures/fhir/patient-invalid.json
 ```
 
 ### Connect Jira 
@@ -97,10 +100,10 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 
 ## Packs (vertical extensions)
 
-A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **protected paths** and **risk rules** (packs can only raise a tier, never lower it). The core never changes.
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths** and **risk rules**. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
 
 - `packs/core`: skills for Gherkin acceptance criteria and traceability.
-- `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. See [`packs/hls/README.md`](packs/hls/README.md) and the control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml). Enable it in `packs:`.
+- `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. It also validates FHIR R4: built-in structural checks before every write and in the test and build stages, with the official HL7 validator or a server's `$validate` as optional deeper layers (`agenticrig validate-fhir` runs the same checks by hand). See [`packs/hls/README.md`](packs/hls/README.md), the HIPAA control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml) and the FHIR check map in [`packs/hls/fhir/checks.yaml`](packs/hls/fhir/checks.yaml). Enable it in `packs:`.
 
 ## Evidence produced per run
 
@@ -122,13 +125,15 @@ src/
   agents/         runner.ts (Agent SDK session per stage), dryRun.ts (offline runner), outputs.ts (structured outputs)
   guards/         policy.ts (pure guard), hooks.ts (PreToolUse, PostToolUse, PermissionDenied)
   sensors/        runner.ts (command and built-in sensors), patterns.ts (secrets and pack patterns)
+  fhir/           validate.ts (built-in R4 checks), external.ts ($validate, HL7 validator), r4.ts, cli.ts
   gates/          gates.ts (file, interactive, dry-run auto-approve)
   evidence/       audit.ts (hash chain), traceability.ts
   integrations/   jira/ (REST client + read-only MCP tools), github/ (branch, commit, push, PR)
   budget/         budget.ts
 prompts/          one role prompt per stage
 packs/            core and hls plugin packs
-test/             node:test suites (guards, sensors, audit, risk, Jira client, orchestrator end to end)
+scripts/          install-fhir-validator.sh
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, orchestrator end to end)
 ```
 
 ## Security notes

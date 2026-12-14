@@ -6,6 +6,8 @@ import type { PatternSensor } from "../config/load.js";
 import type { SensorDef } from "../config/schema.js";
 import { git, sh, tail } from "../util/exec.js";
 import { SECRET_SENSOR, formatHits, scanText } from "./patterns.js";
+import { errorsOnly, formatFhirIssues, isFhirCandidate, newIssues, validateFhirText } from "../fhir/validate.js";
+import { validateWithJar, validateWithServer } from "../fhir/external.js";
 
 export interface SensorResult {
   name: string;
@@ -82,7 +84,49 @@ function runContentScan(ctx: SensorContext, sensors: PatternSensor[]): string[] 
   return problems;
 }
 
-export function runSensor(name: string, def: SensorDef, ctx: SensorContext): SensorResult {
+/** The file's text at baseRef, or "" when it did not exist then. */
+function atBase(cwd: string, baseRef: string, path: string): string {
+  try { return git(["show", `${baseRef}:${path}`], cwd); } catch { return ""; }
+}
+
+/**
+ * FHIR R4 checks on changed .json/.ndjson files that hold FHIR resources.
+ * 1. Built-in checks (always): only problems the change introduced count.
+ * 2. FHIR_VALIDATE_URL set: the server's $validate on each changed resource.
+ * 3. FHIR_VALIDATOR_JAR set: the official HL7 validator, with terminology and profiles.
+ * Layers 2 and 3 judge the whole file. A server or validator that cannot run fails the sensor:
+ * validity unknown is not validity proven.
+ */
+async function runFhir(def: Extract<SensorDef, { type: "builtin" }>, ctx: SensorContext): Promise<string[]> {
+  const files = changedFiles(ctx.cwd, ctx.baseRef)
+    .filter((f) => f.status !== "D" && !f.path.startsWith(".agenticrig/") && /\.(json|ndjson)$/i.test(f.path))
+    .map((f) => ({ ...f, text: readFileSync(join(ctx.cwd, f.path), "utf8") }))
+    .filter((f) => isFhirCandidate(f.path, f.text));
+  if (!files.length) return [];
+  const problems: string[] = [];
+  for (const f of files) {
+    const found = f.status === "U" || f.status === "A" ? (() => { const e = errorsOnly(validateFhirText(f.text, f.path)); return e.length ? formatFhirIssues(e, f.path) : ""; })() : newIssues(atBase(ctx.cwd, ctx.baseRef, f.path), f.text, f.path);
+    if (found) problems.push(found);
+  }
+  if (problems.length) return problems; // fix the basics before asking a server
+
+  const server = process.env.FHIR_VALIDATE_URL;
+  if (server) {
+    for (const f of files) {
+      if (/\.ndjson$/i.test(f.path)) continue;
+      const issues = await validateWithServer(JSON.parse(f.text), f.path, { base: server, profile: def.profile });
+      if (issues.length) problems.push(formatFhirIssues(issues, f.path));
+    }
+  }
+  const jar = process.env.FHIR_VALIDATOR_JAR;
+  if (jar) {
+    const issues = validateWithJar(files.map((f) => f.path), { jar, cwd: ctx.cwd, igs: def.igs, tx: process.env.FHIR_TX });
+    if (issues.length) problems.push(formatFhirIssues(issues, "", 25));
+  }
+  return problems;
+}
+
+export async function runSensor(name: string, def: SensorDef, ctx: SensorContext): Promise<SensorResult> {
   if (def.type === "command") {
     const r = sh(def.command, ctx.cwd, def.timeoutSec);
     const passed = def.expect === "pass" ? r.code === 0 : r.code !== 0;
@@ -114,17 +158,20 @@ export function runSensor(name: string, def: SensorDef, ctx: SensorContext): Sen
     case "patterns":
       problems = ctx.packSensors.length ? runContentScan(ctx, ctx.packSensors) : [];
       break;
+    case "fhir-r4":
+      problems = await runFhir(def, ctx);
+      break;
   }
-  return { name, optional: false, ok: problems.length === 0, details: problems.join("\n") };
+  return { name, optional: def.optional ?? false, ok: problems.length === 0, details: problems.join("\n") };
 }
 
 /** Run a stage's sensors in order. Required failures make the stage fail. */
-export function runSensors(names: string[], defs: Record<string, SensorDef>, ctx: SensorContext): { ok: boolean; results: SensorResult[] } {
-  const results = names.map((n) => {
+export async function runSensors(names: string[], defs: Record<string, SensorDef>, ctx: SensorContext): Promise<{ ok: boolean; results: SensorResult[] }> {
+  const results: SensorResult[] = [];
+  for (const n of names) {
     const def = defs[n];
-    if (!def) return { name: n, ok: false, optional: false, details: `Unknown sensor "${n}" in config.` };
-    return runSensor(n, def, ctx);
-  });
+    results.push(def ? await runSensor(n, def, ctx) : { name: n, ok: false, optional: false, details: `Unknown sensor "${n}" in config.` });
+  }
   return { ok: results.every((r) => r.ok || r.optional), results };
 }
 

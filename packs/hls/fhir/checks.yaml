@@ -1,0 +1,163 @@
+# FHIR R4 check map for the AgenticRig HLS pack.
+# Each built-in check id, what it enforces, and where the rule comes from. The built-in checks
+# are fast and offline so they can run before every write. They are a floor, not a replacement
+# for the official validator: see "layers" at the end.
+#
+#   source: R4 = hl7.org/fhir/R4 (4.0.1). json = R4/json.html, validation = R4/validation.html,
+#           datatypes = R4/datatypes.html, operation = R4/resource-operation-validate.html,
+#           lm = hl7tools.lm-consulting-group.com/guides/fhir-r4-checks.html (basic checks list)
+#   aspect: the validation aspect from R4/validation.html the check belongs to
+#   where:  guard  = blocks the agent's Write/Edit before it happens (new errors only)
+#           sensor = fhir-r4 stage sensor on changed files when a stage ends
+#           cli    = agenticrig validate-fhir <file...>
+fhir_version: 4.0.1
+applies_to: "*.json and *.ndjson files that contain \"resourceType\""
+where: [guard, sensor, cli]
+
+checks:
+  # JSON representation
+  - id: FHIR-JSON-001
+    title: Well-formed JSON, no comments
+    aspect: structure
+    source: [json, lm]
+  - id: FHIR-JSON-002
+    title: Property names unique within an object
+    aspect: structure
+    source: [json, lm]
+  - id: FHIR-JSON-003
+    title: No null property values (null only as a placeholder inside arrays)
+    aspect: structure
+    source: [json]
+  - id: FHIR-JSON-004
+    title: No empty objects or arrays; omit the property instead
+    aspect: structure
+    source: [json]
+  - id: FHIR-JSON-005
+    title: No empty strings
+    aspect: value domains
+    source: [json, datatypes]
+  - id: FHIR-JSON-006
+    title: Booleans are JSON booleans (valueBoolean, ...Boolean)
+    aspect: value domains
+    source: [json]
+  - id: FHIR-STRUCT-002
+    title: Repeating elements are always JSON arrays, even with one item
+    aspect: structure
+    source: [json, lm]
+  - id: FHIR-STRUCT-003
+    title: Array items of complex types are objects
+    aspect: structure
+    source: [json, lm]
+
+  # Every resource
+  - id: FHIR-RES-001
+    title: resourceType present and a string
+    aspect: structure
+    source: [json, lm]
+  - id: FHIR-RES-002
+    title: resourceType is one of the 146 R4 resource types (warning otherwise)
+    aspect: structure
+    source: [R4 resourcelist, lm]
+  - id: FHIR-RES-003
+    title: id matches [A-Za-z0-9\-\.]{1,64}
+    aspect: value domains
+    source: [datatypes, lm]
+  - id: FHIR-RES-004
+    title: meta.profile is an array of canonical URLs
+    aspect: structure
+    source: [lm]
+  - id: FHIR-CARD-001
+    title: Required elements present (minimum cardinality 1) for the resources below
+    aspect: cardinality
+    source: [validation]
+  - id: FHIR-CHOICE-001
+    title: Only one type per choice element (value[x], effective[x], deceased[x], onset[x], ...)
+    aspect: structure
+    source: [json, formats]
+
+  # Datatypes
+  - id: FHIR-TYPE-001
+    title: CodeableConcept is an object; text is a string
+    aspect: structure
+    source: [datatypes, lm]
+  - id: FHIR-TYPE-002
+    title: Coding.system is a URI without whitespace; code has no leading/trailing whitespace
+    aspect: value domains
+    source: [datatypes]
+  - id: FHIR-TYPE-003
+    title: Reference.reference is a literal reference (Type/id, absolute URL, urn:uuid:/urn:oid:, #contained)
+    aspect: value domains
+    source: [references]
+  - id: FHIR-TYPE-004
+    title: date, dateTime and instant formats (a time needs seconds and a timezone)
+    aspect: value domains
+    source: [datatypes]
+  - id: FHIR-TYPE-005
+    title: Quantity.value is a JSON number
+    aspect: value domains
+    source: [json, lm]
+
+  # Resource-specific (required bindings and invariants)
+  - id: FHIR-PAT-001
+    title: Patient.active is a boolean
+    aspect: value domains
+    source: [lm]
+  - id: FHIR-PAT-002
+    title: Patient.gender in administrative-gender (male | female | other | unknown)
+    aspect: bindings (required)
+    source: [lm, R4 patient]
+  - id: FHIR-OBS-001
+    title: Observation.status required, one of the 8 observation-status codes; Observation.code required
+    aspect: cardinality, bindings (required)
+    source: [lm, R4 observation]
+  - id: FHIR-BDL-001
+    title: Bundle.type required, one of the 9 bundle-type codes
+    aspect: cardinality, bindings (required)
+    source: [lm, R4 bundle]
+  - id: FHIR-BDL-002
+    title: "bdl-1: total only when a search or history"
+    aspect: invariants
+    source: [R4 bundle]
+  - id: FHIR-BDL-003
+    title: entry.fullUrl is a string; entry resources validated recursively
+    aspect: structure
+    source: [lm]
+  - id: FHIR-BDL-004
+    title: "bdl-3: batch/transaction entries carry request (method in http-verb, url)"
+    aspect: invariants
+    source: [R4 bundle]
+  - id: FHIR-BDL-005
+    title: "bdl-4: batch-response/transaction-response entries carry response"
+    aspect: invariants
+    source: [R4 bundle]
+  - id: FHIR-OO-001
+    title: OperationOutcome.issue non-empty
+    aspect: cardinality
+    source: [lm]
+  - id: FHIR-OO-002
+    title: issue.severity in issue-severity; issue.code present
+    aspect: cardinality, bindings (required)
+    source: [lm]
+  - id: FHIR-OO-003
+    title: issue.diagnostics is a string; issue.details is a CodeableConcept
+    aspect: value domains
+    source: [lm]
+  - id: FHIR-CON-001
+    title: Consent.status in consent-state-codes; scope and category required
+    aspect: cardinality, bindings (required)
+    source: [R4 consent]
+
+layers:
+  - name: built-in
+    what: The checks above. Offline, milliseconds, runs before every write.
+    not_covered: terminology (extensible/preferred bindings, code validity), profiles and slicing, most FHIRPath invariants, questionnaires, business rules
+  - name: $validate
+    enable: FHIR_VALIDATE_URL=<FHIR R4 base URL>   (sensor field "profile" adds the profile parameter)
+    what: "POST [base]/[type]/$validate with a Parameters resource. 200 + OperationOutcome either way; error/fatal issues fail the sensor. A 4xx/5xx means validation could not be performed: validity unknown, so the sensor fails."
+    note: Servers usually validate only against profiles they have loaded.
+    source: [operation]
+  - name: official validator
+    enable: FHIR_VALIDATOR_JAR=<path to validator_cli.jar>; FHIR_TX=<terminology server> (default tx.fhir.org; n/a for offline)
+    what: The HL7 Java validator with -version 4.0.1, plus any igs listed on the sensor (e.g. hl7.fhir.us.core#6.1.0). Structure, cardinality, terminology, invariants and profiles.
+    install: scripts/install-fhir-validator.sh
+    source: [validation, downloads]

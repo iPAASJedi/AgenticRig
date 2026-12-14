@@ -1,0 +1,9 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "total": 2,
+  "entry": [
+    { "fullUrl": 42, "resource": { "resourceType": "Observation", "code": { "text": "" }, "valueQuantity": { "value": "72" } } },
+    { "resource": { "resourceType": "Patient", "gender": "male" }, "request": { "method": "FETCH" } }
+  ]
+}

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
+import { allContentValidators, allProtectedPaths, resolveAsset, type LoadedConfig } from "../config/load.js";
 import type { GateId, StageDef, StageId } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
 import { DEFAULT_OUTPUT_SCHEMA, STAGE_OUTPUT_SCHEMAS, type DesignOutput, type IntakeOutput, type ReviewOutput } from "../agents/outputs.js";
@@ -101,6 +101,7 @@ export class Orchestrator {
       stage: st.id, cwd: this.d.repo, writeScope: this.scope(st, s), bashAllow: st.bashAllow,
       protectedPaths: allProtectedPaths(this.lc),
       contentSensors: [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)],
+      contentValidators: allContentValidators(this.lc),
     };
   }
 
@@ -213,7 +214,7 @@ export class Orchestrator {
       this.applyOutputs(st.id, s, res.structured);
 
       const sensorNames = st.sensors.filter((n) => !(this.d.dryRun && this.cfg.sensors[n]?.type === "command"));
-      const sensors = runSensors(sensorNames, this.cfg.sensors, {
+      const sensors = await runSensors(sensorNames, this.cfg.sensors, {
         cwd: this.d.repo, issueKey: s.issueKey, baseRef: s.baseRef, allowedScope,
         packSensors: this.lc.packs.flatMap((p) => p.patternSensors), stageScope: policy.writeScope, stageSnapshot: startSnapshot,
       });

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { loadConfig, resolveAsset } from "./config/load.js";
 import { JiraClient } from "./integrations/jira/client.js";
@@ -37,6 +38,16 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       ok(`Jira ${e.JIRA_BASE_URL || lc.config.jira.baseUrl}: signed in as ${me.displayName}`);
     } catch (err) {
       fail(`Jira: ${err instanceof Error ? err.message : err}`);
+    }
+    if (lc.packs.some((p) => p.contentValidators.includes("fhir-r4"))) {
+      ok("FHIR R4: built-in checks on (pre-write guard and fhir-r4 sensor)");
+      if (e.FHIR_VALIDATE_URL) ok(`FHIR R4: $validate against ${e.FHIR_VALIDATE_URL}`);
+      if (e.FHIR_VALIDATOR_JAR) {
+        if (!existsSync(e.FHIR_VALIDATOR_JAR)) fail(`FHIR_VALIDATOR_JAR not found: ${e.FHIR_VALIDATOR_JAR} (run scripts/install-fhir-validator.sh)`);
+        else if (spawnSync("java", ["-version"]).status !== 0) fail("FHIR_VALIDATOR_JAR is set but Java is not installed (needs Java 11+)");
+        else ok(`FHIR R4: official validator ${e.FHIR_VALIDATOR_JAR}${e.FHIR_TX ? ` (terminology ${e.FHIR_TX})` : ""}`);
+      }
+      if (!e.FHIR_VALIDATE_URL && !e.FHIR_VALIDATOR_JAR) warn("FHIR R4: no terminology or profile validation; set FHIR_VALIDATOR_JAR or FHIR_VALIDATE_URL for full checks");
     }
     if (e.GITHUB_TOKEN) ok(`GitHub token set (PRs open on ${e.GITHUB_REPOSITORY ?? `${lc.config.github.owner}/${lc.config.github.repo}`})`);
     else warn("GITHUB_TOKEN not set: the harness will push the branch and print a link to open the PR yourself");

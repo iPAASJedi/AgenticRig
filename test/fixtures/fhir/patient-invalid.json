@@ -1,0 +1,12 @@
+{
+  "resourceType": "Patient",
+  "id": "syn 0002",
+  "active": "true",
+  "gender": "F",
+  "name": { "family": "Lopez-Reyes" },
+  "birthDate": "03/12/1984",
+  "telecom": [],
+  "address": null,
+  "deceasedBoolean": false,
+  "deceasedDateTime": "2020-01-01"
+}

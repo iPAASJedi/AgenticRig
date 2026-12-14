@@ -1,7 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import picomatch from "picomatch";
 import type { PatternSensor } from "../config/load.js";
 import { formatHits, scanText } from "../sensors/patterns.js";
+import { newIssues } from "../fhir/validate.js";
 
 /** What one stage's agent is allowed to touch. Built by the orchestrator per stage. */
 export interface StagePolicy {
@@ -13,6 +15,8 @@ export interface StagePolicy {
   protectedPaths: string[];
   /** Secret sensor plus pack pattern sensors (e.g. PHI). Applied to content before it is written. */
   contentSensors: PatternSensor[];
+  /** Structural validators from packs, run on the whole file as it would be after the write. */
+  contentValidators?: string[];
 }
 
 export type Decision = { allow: true } | { allow: false; reason: string };
@@ -52,6 +56,19 @@ function contentOf(tool: string, input: Record<string, unknown>): string {
   }
   if (tool === "NotebookEdit") return String(input.new_source ?? "");
   return "";
+}
+
+/** The whole file as it would be after this Write/Edit/MultiEdit, or null if it cannot be worked out. */
+function contentAfter(tool: string, input: Record<string, unknown>, abs: string): { before: string; after: string } | null {
+  const before = existsSync(abs) ? readFileSync(abs, "utf8") : "";
+  if (tool === "Write") return { before, after: String(input.content ?? "") };
+  const apply = (text: string, e: Record<string, unknown>) => {
+    const from = String(e.old_string ?? ""), to = String(e.new_string ?? "");
+    return e.replace_all ? text.split(from).join(to) : text.replace(from, () => to);
+  };
+  if (tool === "Edit") return { before, after: apply(before, input) };
+  if (tool === "MultiEdit" && Array.isArray(input.edits)) return { before, after: (input.edits as Record<string, unknown>[]).reduce(apply, before) };
+  return null;
 }
 
 const isProtected = (rel: string, protectedPaths: string[]) =>
@@ -102,6 +119,11 @@ export function evaluateToolCall(tool: string, input: Record<string, unknown>, p
         }
         const hits = scanText(contentOf(tool, input), rel, policy.contentSensors);
         if (hits.length) return { allow: false, reason: `Write blocked before it happened:\n${formatHits(hits, rel)}` };
+        if (policy.contentValidators?.includes("fhir-r4")) {
+          const c = contentAfter(tool, input, resolve(policy.cwd, rel));
+          const found = c ? newIssues(c.before, c.after, rel) : "";
+          if (found) return { allow: false, reason: `Write blocked: the file would not be valid FHIR R4 JSON.\n${found}\nFix these and write the file again. Existing problems in the file are not counted; only new ones block.` };
+        }
       }
     }
   }

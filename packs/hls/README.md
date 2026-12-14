@@ -8,7 +8,9 @@ packs:
   - packs/hls
 ```
 
-The pack turns HIPAA rules (45 CFR Parts 160 and 164) into things the harness enforces, plus guidance every agent loads. The full mapping of each citation to its enforcement is in [`hipaa/controls.yaml`](hipaa/controls.yaml).
+The pack turns HIPAA rules (45 CFR Parts 160 and 164) and FHIR R4 validation rules into things the harness enforces, plus guidance every agent loads. The HIPAA citation map is in [`hipaa/controls.yaml`](hipaa/controls.yaml); the FHIR check map is in [`fhir/checks.yaml`](fhir/checks.yaml).
+
+## HIPAA
 
 | Layer | What the pack adds | HIPAA basis |
 | --- | --- | --- |
@@ -22,6 +24,27 @@ The pack turns HIPAA rules (45 CFR Parts 160 and 164) into things the harness en
 | Skills | `hipaa-technical-safeguards`, `hipaa-deidentification`, `hipaa-breach-response`, `phi-handling` | 164.312; 164.514; 164.400-414 |
 
 The same sensors run again on every changed file when each stage finishes, so nothing slips through a path the pre-write guard did not see.
+
+## FHIR R4
+
+Any `.json` or `.ndjson` file containing `"resourceType"` is treated as FHIR R4 (4.0.1).
+
+| Layer | What runs | When |
+| --- | --- | --- |
+| Guard (before a write) | Built-in checks on the whole file as it would be after the Write, Edit or MultiEdit. Only errors the write would add block it, so agents can still edit files that already had problems. | Every write, in every stage |
+| Sensor `fhir-r4` | The same checks on every changed FHIR file, then `$validate` and the official validator if they are configured | End of the test and build stages (the pack adds it) |
+| CLI | `agenticrig validate-fhir <file...> [--server URL] [--jar PATH] [--profile URL] [--ig pkg#ver] [--json]` | On demand; `--json` prints an OperationOutcome |
+| Risk rule | Work labelled `fhir`, `interoperability` or `smart-on-fhir`, or whose summary mentions FHIR or US Core, is at least **medium risk** (spec gate) | Intake |
+| Skill | `fhir-r4-validation` | Every agent session |
+
+The built-in checks follow the R4 JSON rules, the aspects on R4's validation page and the basic check list from LM Consulting's FHIR R4 checks guide: well-formed JSON with unique keys; no nulls, empty strings, objects or arrays; repeating elements as arrays; one type per choice element; `id`, `date`, `dateTime`, `instant` and reference formats; and required elements and codes for Patient, Observation, Bundle (including invariants bdl-1, bdl-3 and bdl-4), OperationOutcome and Consent. Unknown resource types get a warning.
+
+They do not check terminology, profiles, slicing or most FHIRPath invariants. For that, add one or both:
+
+- **Official HL7 validator.** Run `scripts/install-fhir-validator.sh` (needs Java 11+), then set `FHIR_VALIDATOR_JAR` in `.env`. To validate against an implementation guide, list it on the sensor in the project config: `fhir-r4: { type: builtin, name: fhir-r4, igs: ["hl7.fhir.us.core#6.1.0"] }`. Its default terminology server is the public tx.fhir.org; set `FHIR_TX=n/a` or point it at your own server for anything that is not synthetic.
+- **A FHIR server's `$validate`.** Set `FHIR_VALIDATE_URL` to an R4 base URL (and `profile` on the sensor if needed). The server returns 200 with an OperationOutcome whether or not the resource is valid; `error` and `fatal` issues fail the sensor. A 4xx or 5xx means validation could not be performed, and the sensor fails rather than assume the resource is valid. The whole resource is sent, so use a server you control.
+
+The HIPAA transport sensor allows `http://` namespace URIs such as `http://loinc.org` and `http://hl7.org/fhir/...`: in FHIR they are identifiers, not endpoints.
 
 ## Conventions the sensors recognise as synthetic
 

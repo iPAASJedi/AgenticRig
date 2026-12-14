@@ -1,0 +1,11 @@
+{
+  "resourceType": "Patient",
+  "id": "syn-0001",
+  "meta": { "profile": ["http://hl7.org/fhir/StructureDefinition/Patient"] },
+  "identifier": [{ "system": "urn:example:synthetic-mrn", "value": "SYN-000001" }],
+  "active": true,
+  "name": [{ "family": "Okafor", "given": ["Ada"] }],
+  "gender": "female",
+  "birthDate": "1984-03-12",
+  "_birthDate": { "extension": [{ "url": "http://hl7.org/fhir/StructureDefinition/patient-birthTime", "valueDateTime": "1984-03-12T08:15:00-05:00" }] }
+}

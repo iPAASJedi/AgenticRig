@@ -1,6 +1,6 @@
 {
   "name": "hls",
-  "description": "Healthcare and life sciences pack. Encodes HIPAA Security, Privacy and Breach Notification rules (45 CFR Parts 160 and 164) as guards, sensors, risk rules and skills. Supports compliance work; it is not legal advice and does not make a system compliant on its own.",
+  "description": "Healthcare and life sciences pack. Encodes HIPAA Security, Privacy and Breach Notification rules (45 CFR Parts 160 and 164) and FHIR R4 validation (hl7.org/fhir/R4/validation.html) as guards, sensors, risk rules and skills. Supports compliance and interoperability work; it is not legal advice and does not make a system compliant on its own.",
   "patternSensors": [
     {
       "name": "hipaa-identifiers",
@@ -91,9 +91,9 @@
     },
     {
       "name": "hipaa-transmission-security",
-      "description": "Unencrypted transport for ePHI (45 CFR 164.312(e)(1), (e)(2)(ii))",
+      "description": "Unencrypted transport for ePHI (45 CFR 164.312(e)(1), (e)(2)(ii)). FHIR and terminology namespace URIs (hl7.org, loinc.org, snomed.info, unitsofmeasure.org, nlm.nih.gov and similar) are identifiers, not endpoints, and are allowed.",
       "patterns": [
-        "\\bhttp://(?!localhost\\b|127\\.0\\.0\\.1\\b|0\\.0\\.0\\.0\\b|\\[::1\\]|www\\.w3\\.org\\b|json-schema\\.org\\b|schemas\\.|[^/\\s'\\\"`]+\\.(test|local|localhost|internal|example)\\b)[^\\s'\\\"`]+",
+        "\\bhttp://(?!localhost\\b|127\\.0\\.0\\.1\\b|0\\.0\\.0\\.0\\b|\\[::1\\]|www\\.w3\\.org\\b|json-schema\\.org\\b|schemas\\.|(?:(?:terminology\\.)?hl7\\.org|fhir\\.org|loinc\\.org|snomed\\.info|unitsofmeasure\\.org|www\\.nlm\\.nih\\.gov|www\\.ama-assn\\.org|nucc\\.org|www\\.whocc\\.no)(?=[/'\\\"`\\s]|$)|[^/\\s'\\\"`]+\\.(test|local|localhost|internal|example)\\b)[^\\s'\\\"`]+",
         "\\b(ftp|telnet)://"
       ],
       "fileGlobs": [
@@ -161,6 +161,23 @@
       "message": "Certificate verification must stay on, and ePHI needs current cryptography (TLS 1.2+, AES-GCM, bcrypt/scrypt/argon2 for secrets)."
     }
   ],
+  "contentValidators": [
+    "fhir-r4"
+  ],
+  "sensors": {
+    "fhir-r4": {
+      "type": "builtin",
+      "name": "fhir-r4"
+    }
+  },
+  "stageSensors": {
+    "test": [
+      "fhir-r4"
+    ],
+    "build": [
+      "fhir-r4"
+    ]
+  },
   "protectedPaths": [
     "**/*.hl7",
     "**/*.x12",
@@ -188,6 +205,15 @@
     {
       "tier": "high",
       "whenSummaryMatches": "(\\bphi\\b|ephi|hipaa|medical record|consent|de-?identif|breach|disclos|\\bx12\\b|\\bhl7\\b|audit log|encrypt)"
+    },
+    {
+      "tier": "medium",
+      "whenLabels": [
+        "fhir",
+        "interoperability",
+        "smart-on-fhir"
+      ],
+      "whenSummaryMatches": "\\b(fhir|smart on fhir|us core)\\b"
     }
   ]
 }

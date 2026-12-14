@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
-import { Config, RiskRule } from "./schema.js";
+import { Config, RiskRule, SensorDef, StageId } from "./schema.js";
 
 /** A pattern sensor contributed by a pack, e.g. the HLS pack's PHI detector. */
 export const PatternSensor = z.object({
@@ -24,6 +24,12 @@ export const PackManifest = z.object({
   protectedPaths: z.array(z.string()).default([]),
   /** Risk rules added to the config's own rules, e.g. a compliance pack marking PHI work high risk. */
   riskRules: z.array(RiskRule).default([]),
+  /** Structural validators run on file content before it is written, e.g. "fhir-r4". */
+  contentValidators: z.array(z.enum(["fhir-r4"])).default([]),
+  /** Sensor definitions the pack adds. A sensor of the same name in the config wins. */
+  sensors: z.record(z.string(), SensorDef).default({}),
+  /** Sensors the pack appends to stages, e.g. { "build": ["fhir-r4"] }. */
+  stageSensors: z.partialRecord(StageId, z.array(z.string())).default({}),
 });
 export type PackManifest = z.infer<typeof PackManifest>;
 
@@ -72,6 +78,13 @@ export function loadConfig(configPath: string): LoadedConfig {
   }
   // Packs may only raise risk: their "low" rules are ignored, and the highest matching rule wins.
   config.risk.rules.push(...packs.flatMap((p) => p.riskRules).filter((r) => r.tier !== "low"));
+  // Packs add sensors to stages; they never remove or redefine the config's own.
+  for (const pack of packs) {
+    for (const [name, def] of Object.entries(pack.sensors)) config.sensors[name] ??= def;
+    for (const st of config.stages) {
+      for (const name of pack.stageSensors[st.id] ?? []) if (!st.sensors.includes(name)) st.sensors.push(name);
+    }
+  }
   return { config, root, packPaths, packs };
 }
 
@@ -90,3 +103,6 @@ export function resolveAsset(configRoot: string, p: string): string {
 export function allProtectedPaths(lc: LoadedConfig): string[] {
   return [...lc.config.protectedPaths, ...lc.packs.flatMap((p) => p.protectedPaths)];
 }
+
+/** Content validators enabled by any pack. */
+export const allContentValidators = (lc: LoadedConfig): string[] => [...new Set(lc.packs.flatMap((p) => p.contentValidators))];
