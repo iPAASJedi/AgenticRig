@@ -60,6 +60,22 @@ export interface GuardrailInputs {
   runtime: RuntimeGuardrail[];
   auditChain: { ok: boolean; records: number };
   releaseNotes?: string;
+  /** Agent memory used by the run (absent when memory neither records nor recalls). */
+  memory?: MemoryFacts;
+}
+
+export interface MemoryFacts {
+  enabled: boolean;
+  off: boolean;
+  snapshot?: string;
+  pitfallsShown: number;
+  lessonsShown: string[];
+  recurred: number;
+  recorded: number;
+  windowDays: number;
+  lessonsProposed: number;
+  lessonsApproved: number;
+  lessonsRejected: number;
 }
 
 export interface GuardrailRow { name: string; result: string; how: string }
@@ -307,6 +323,13 @@ function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows:
     { name: "Harness-only actions", result: `${s.commit ? `Commit ${s.commit.slice(0, 7)}` : "No commit"}${s.pullRequestUrl ? ", pull request" : ""}, Jira and Confluence updates made by the harness after checks`, how: "Agents have no tools to commit, push, or write to Jira or Confluence" },
     { name: "Outbound screening and redaction", result: `${pages} Confluence update(s), ${blockedPages} blocked; ${of("jira.validation-comment").length} Jira report(s) redacted`, how: "Pages and comments are screened for secrets and patient data before they leave the harness" },
     { name: "Budget and kill switch", result: `$${s.costUsd.toFixed(2)} of $${inp.runBudgetUsd.toFixed(2)}; kill switch ${killed ? "used" : "not used"}`, how: "The run stops when the budget is spent or a KILL file appears" },
+    ...(g.memory ? [{
+      name: "Agent memory",
+      result: g.memory.enabled && !g.memory.off
+        ? `Snapshot ${g.memory.snapshot?.slice(0, 12) ?? "none"}: ${g.memory.pitfallsShown} pitfall(s) and ${g.memory.lessonsShown.length} lesson(s)${g.memory.lessonsShown.length ? ` (${g.memory.lessonsShown.join(", ")})` : ""} shown; ${g.memory.recurred} pitfall(s) recurred despite being shown; ${g.memory.recorded} episode(s) recorded. Lessons in the last ${g.memory.windowDays} days: ${g.memory.lessonsProposed} proposed, ${g.memory.lessonsApproved} approved, ${g.memory.lessonsRejected} rejected`
+        : `${g.memory.off ? "Switched off" : "Not enabled"}; ${g.memory.recorded} episode(s) recorded for later runs`,
+      how: "Owned by the harness: episodes come from audit records, never agent text; lessons reach agents only after a person approves them; both are fenced as data below the spec",
+    }] : []),
     { name: "Tamper-evident audit log", result: g.auditChain.ok ? `Hash chain intact (${g.auditChain.records} records)` : "Hash chain BROKEN: investigate before relying on this report", how: "Every action is appended to a hash-chained log" },
   ];
 

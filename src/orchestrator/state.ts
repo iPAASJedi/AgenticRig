@@ -4,6 +4,7 @@ import type { PageRef } from "../integrations/confluence/client.js";
 import type { GateId, RiskTier, StageId } from "../config/schema.js";
 import type { SensorResult } from "../sensors/runner.js";
 import type { CriterionCoverage } from "../evidence/traceability.js";
+import type { MemorySnapshot } from "../memory/retrieve.js";
 
 export type StageStatus = "pending" | "passed" | "failed" | "skipped" | "stale";
 export type RunStatus = "running" | "waiting-gate" | "changes-requested" | "escalated" | "budget-stopped" | "killed" | "done";
@@ -60,6 +61,8 @@ export interface RunState {
   reworks?: { from: StageId; by: string; reason: string; at: string; costBefore: number }[];
   /** The delivery report page, published at release approval. */
   deliveryReport?: { at: string; json: string; page?: PageRef };
+  /** Agent memory this run recalls from: pinned at run start so every stage sees the same memory (agenticrig run --refresh-memory to re-pin). */
+  memory?: { snapshot: MemorySnapshot; snapshots?: MemorySnapshot[] };
   /** Confluence pages the harness keeps for this story. */
   confluence?: { story?: PageRef; discovery?: PageRef; design?: PageRef; adrs?: Record<string, PageRef> };
   startedAt: string;

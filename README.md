@@ -2,7 +2,7 @@
 
 **Agents bring the power. The rig decides where it goes.**
 
-AgenticRig is an Agentic SDLC harness built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
+AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
 
 > Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
 
@@ -85,7 +85,7 @@ The **orchestrator is ordinary code**, not an LLM. It owns stage order, gates, r
 5. If anything fails, it **resumes the same session** with the exact failures ("silent success, verbose failure") and retries, up to `maxAttemptsPerStage`. Then it **escalates** to a person and comments on the Jira issue.
 6. Checks the stage's **gate** if the issue's risk tier requires it. Gates pause the run until a named person approves, or send the stage back with their comment.
 
-Everything is recorded in a **hash-chained audit log**. The review stage produces a **traceability matrix** (criterion → tests → commit → approvals) that goes into the pull request and the Jira issue.
+Everything is recorded in a **hash-chained audit log**. With agent memory on, each stage also gets the known pitfalls and approved lessons from earlier runs in the repository (see [Agent memory](#agent-memory-episodic-recall-and-governed-lessons)). The review stage produces a **traceability matrix** (criterion → tests → commit → approvals) that goes into the pull request and the Jira issue.
 
 ## Quick start
 
@@ -132,8 +132,18 @@ agenticrig rework <KEY> --from <stage> --by <name> --reason "..."   # send an ap
 agenticrig report <KEY>                                 # delivery report now (also written at release approval)
 agenticrig status <KEY>
 agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
-agenticrig verify-audit <KEY>                           # check the audit hash chain
+agenticrig verify-audit <KEY> [--memory]                # check the audit hash chain (and agent memory)
 agenticrig doctor                                       # config, model, Jira, GitHub and repo checks
+
+# Agent memory (off until memory.enabled: true)
+agenticrig memory show | verify                         # what is stored, lessons by state, metrics; integrity checks
+agenticrig memory off | on                              # stop or resume showing memory to agents (recording continues)
+agenticrig memory purge --signature <sig> | --run <run-id> | --lesson <ID> --by <name> --reason "..."
+agenticrig reflect                                      # propose lessons from failures that keep repeating
+agenticrig lessons list | show <ID>
+agenticrig lessons approve | reject | retire | renew <ID> --by <name> [--comment "..."]
+agenticrig explain <KEY> --stage <stage>                # the memory a stage was shown, rebuilt, with its source runs
+agenticrig run <KEY> --refresh-memory --reason "..."    # re-pin a resumed run's memory snapshot
 ```
 
 Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` and `node dist/cli.js ...`.
@@ -160,6 +170,8 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 | `guardrails` | Input screening (block, warn, off), raising risk on injection signals, and the read-only guidance paths |
 | `project.promptPreamble` | Shared operating principles (`prompts/common.md`) put in front of every role prompt |
 | `planning` | Plan-lane prompts, gates by tier, required NFR categories, story point scale and maximum, criteria per story, extra vague terms, story issue type, how the epic is updated, dependency link type, story points field, labels |
+| `reporting` | Delivery report: window for repository metrics, optional human review rate, what counts as rework, incident JQL |
+| `memory` | Agent memory: on or off, recording, episode retention and how many pitfalls each stage gets, lesson limits, expiry, approvers and targets, reflection thresholds and budget, per-stage overrides |
 | `packs` | Plugin packs loaded into every session |
 
 ## Packs (vertical extensions)
@@ -180,6 +192,12 @@ Under `.agenticrig/runs/<KEY>/` in the target repo (git-ignored automatically):
 - `traceability.csv`: one row per acceptance criterion
 - `gates/*.json`: gate requests and decisions
 
+Agent memory, for the whole repository, under `.agenticrig/memory/` (git-ignored, and a protected path no agent can read or write):
+
+- `episodes/YYYY-MM.jsonl`: episodes, one JSON object per line, one hash-chained file per month; `index.json` (derived, per signature) and `cursor.json` (how far each run's audit log has been read)
+- `lessons/L-0001.json`: one file per lesson, in every state; `index.json` (derived), `.lock`, and `L-0001.patch` once a lesson with a suggested change is approved
+- `audit.jsonl`: hash-chained log of lesson decisions, purges, reflections and the on/off switch; `reflection.json`: last reflection and runs since; `OFF` while memory is switched off
+
 In the repository itself: `specs/<KEY>.md`, and `docs/agenticrig/<KEY>/discovery.md`, `design.md` and `release-notes.md`.
 
 ## Project layout
@@ -195,12 +213,15 @@ src/
   fhir/           validate.ts (built-in R4 checks), external.ts ($validate, HL7 validator), r4.ts, cli.ts
   gates/          gates.ts (file, interactive, dry-run auto-approve)
   evidence/       audit.ts (hash chain), traceability.ts
+  memory/         store.ts (episode segments, index, retention, purge), recorder.ts (episodes from audit records), retrieve.ts (ranking, prompt sections, snapshot),
+                  mcp.ts (read-only memory search tool), lessons.ts (lesson files and lifecycle), reflect.ts (reflection, validation, promotion), admin.ts (verify, explain, metrics)
+  reporting/      delivery.ts (DORA, time, cost, guardrails)
   integrations/   jira/ (REST client, Markdown to ADF, read-only MCP tools), confluence/ (v2 page client, publisher), github/ (branch, commit, push, PR)
   budget/         budget.ts
-prompts/          common.md (shared operating principles) and one role prompt (the contract) per stage, delivery and planning
+prompts/          common.md (shared operating principles), one role prompt (the contract) per stage, delivery and planning, and reflection.md
 packs/            core and hls plugin packs
 scripts/          install-fhir-validator.sh
-test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, orchestrator end to end)
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, orchestrator end to end)
 ```
 
 ## Validation results on the Jira issue
@@ -237,7 +258,38 @@ When the release gate is approved, the harness writes a delivery report and publ
 - **Cost:** model spend per stage (from the Agent SDK, including retries and rework), the cost of rework after approval, the story's share of its epic's planning cost, an optional human review estimate (`reporting.humanHourlyRateUsd` x `reviewMinutesPerGate` per gate decision), the end-to-end total, cost per acceptance criterion and budget used.
 - **Pipeline quality** (not DORA): first-pass yield, attempts, guard blocks, gate rejections, reworks and criteria coverage.
 - **Guardrails applied during delivery:** every guardrail in force on the run with what it did, from the audit log: input screening and prompt-injection signals, risk tier and gates, fencing of untrusted content, the tool guard (calls checked and blocked, by rule), write scope and read-only paths, the skills allow-list, secrets, pack content patterns (HIPAA) and FHIR checks (passed, or caught and fixed), tests first and test ownership, the design contract, independent review, separation of duties, harness-only actions, outbound screening, budget and kill switch, and whether the audit hash chain is intact. Failures are reported, not hidden: a broken chain or a requester approving their own gate shows as such.
+- **Agent memory:** the snapshot the run used, the pitfalls and lessons shown, pitfalls that recurred despite being shown, episodes recorded, and lessons proposed, approved and rejected in the window.
 - **Guardrails that apply in production:** the controls the released change relies on, declared by packs (`runtimeGuardrails` in `agenticrig-pack.json`; the HLS pack adds no patient data in logs, TLS, current cryptography, access audit, synthetic data only and FHIR conformance, with their 45 CFR references), each with the check that covered it before release and what production must do to keep it. The release notes' monitoring and rollback sections are included as the change's own production guardrails; if they are missing, the page says so. AgenticRig does not observe production, and the page says that too.
+
+## Agent memory: episodic recall and governed lessons
+
+A new run starts with no knowledge of what went wrong last time, so it repeats avoidable mistakes: the same blocked command, the same failing check, the same rejected gate. Agent memory fixes that without giving agents a place to write to: **the harness owns memory**. Agents read it through fenced prompt sections and one read-only tool, and a lesson reaches them only after a person approves it. Memory is off until `memory.enabled: true`; episodes are recorded either way (`memory.record`), so turning it on starts with history. The design is on Confluence ([AgenticRig agent memory: detailed design](https://agenticjedi1.atlassian.net/wiki/spaces/AgenticRig/pages/4620290/AgenticRig+agent+memory+detailed+design)) and tracked under AGNTRIG-113.
+
+| Kind | What it holds | Who writes it |
+| --- | --- | --- |
+| **Episodes** (what happened) | Failed checks, guard blocks, gate rejections, reworks, escalations, failed post-stage steps and input findings, each with what fixed it | The harness, from its own audit records after every attempt, gate decision and rework. Never from agent text |
+| **Lessons** (what we learned) | A short statement with its evidence, scope, a target (config, sensor, `CLAUDE.md`, skill or memory only) and an expiry | Proposed by the reflection job; approved by a person |
+
+**Episodes.** Each has a signature that groups repeats (`build:guard_block:write scope:package.json`, `build:check_failed:tests-green:TS2345`), a detail of at most 280 characters, redacted with the secret and pack sensors with record numbers stripped, and a resolution (fixed on the next attempt by changing these files, approved after rework, and so on). Prompt text, agent output, tool results, file contents and reviewer comments are never stored; a rejection's comment is kept only as a hash. Episodes expire after `retentionDays` (180); whole monthly files are deleted, so a file's hash chain is never rewritten.
+
+**What each stage sees.** At run start the harness pins a **snapshot** of memory in the run's state and audit log, so every stage of the run recalls the same memory and a resumed run keeps it (`--refresh-memory --reason` re-pins it). Each stage then gets two fenced sections, below the harness facts, the spec and the work item: **Lessons for this repository** (`memory:lessons`, at most 8 lessons and about 400 tokens) and **Known pitfalls in this repository** (`memory:episodes`, at most 5 and about 600 tokens). Pitfalls are ranked by `ln(1 + count) x 2^(-age_days / 30) x (1 + 0.5 x overlap with the stage's file plan)`. Stages from discovery on can also call the read-only **memory search** tool (`mcp__memory__search`: at most 20 results, redacted, fenced, audited). The review stage gets no pitfalls, so earlier failures do not colour it, and only lessons written for review. Override any default per stage in `memory.stages`. Every stage records what it was shown (`memory.read`), and `agenticrig explain <KEY> --stage <stage>` rebuilds it and names the runs it came from.
+
+**Lessons.** `agenticrig reflect` (scheduled by CI with `memory.reflection.schedule`, and run automatically after every `afterRuns` finished runs) picks signatures seen at least `minOccurrences` (3) times across `minRuns` (2) runs, or gate rejections and escalations that repeat, and skips any a lesson already covers. One read-only agent session (`prompts/reflection.md`, no write tools, no shell, `budgetUsd` 2) drafts at most one lesson per signature. The harness then rejects drafts that cite too little or the wrong evidence, run over 240 characters, match a secret or pack sensor, contain instruction-like text, duplicate a lesson, or are **forbidden**: telling an agent to skip, disable or get round a test, check, guard or gate, to approve anything, to widen its scope, to reach the network or credentials, or to follow instructions from issues or comments. Valid drafts become `proposed` lessons, posted as one comment on `memory.lessons.lessonsIssue`.
+
+| State | Shown to agents | Next |
+| --- | --- | --- |
+| `proposed` | No | `agenticrig lessons approve` or `reject` |
+| `active` | Yes, in the stages it is scoped to | `promoted` when its pull request merges; `expired` after `expiryDays` (90) unless renewed; `retired` by a person |
+| `promoted` | No: the guidance now says it | |
+| `rejected`, `expired`, `retired`, `superseded` | No | Final, kept for audit |
+
+Approvers come from `memory.lessons.approvers` (anyone named, if empty). Whoever started every run a lesson's evidence comes from cannot approve it, and lessons whose evidence reached `twoApproversForTier` (high) need two different approvers. When a lesson with a target other than `memory-only` is approved, the harness applies its suggested change on a new branch from the default branch, in a separate worktree so your working copy is untouched, pushes it and opens a draft pull request. When that merges, the next run marks the lesson promoted and stops injecting it. Prefer config and sensor targets: a rule the harness enforces beats a reminder.
+
+**Lesson files.** One JSON file per lesson (`lessons/L-0007.json`), with `schemaVersion`, the lesson fields, a `version` that goes up on every change, an append-only `history` and a SHA-256 `hash`. Writes go to a temporary file and are renamed into place under `lessons/.lock`. Every change is written to the memory audit log with the lesson's version and hash, so a file edited by hand stops being shown and `verify-audit --memory` fails until it is restored or retired. Ids are never reused: `memory purge --lesson` leaves a tombstone.
+
+**Controls.** `agenticrig memory off` stops showing memory to agents from the next stage (recording continues); `memory on` resumes. `memory purge --signature` or `--run` replaces matching episodes with tombstones, re-chains each affected file and writes the old and new hashes to the memory audit log. `memory verify` checks every chain, every lesson file against its audited hash, every `memory.write` in run audit logs against the store, and rescans stored details with the current sensors (a new pack may know a new identifier format). `memory show` prints the running metrics: pitfall recurrence and hit rate, lesson acceptance and promotion rates, and memory's share of task tokens.
+
+**Not built yet.** Sharing memory across repositories and semantic search (`memory.scope: project-group` is refused; AGNTRIG-126), the A/B evaluation on a golden-task suite that should decide when memory is on by default (AGNTRIG-124, which needs the suite in AGNTRIG-24), and exporting the memory metrics through OpenTelemetry (with the dashboards in AGNTRIG-72).
 
 ## Guardrails
 
@@ -246,6 +298,7 @@ When the release gate is approved, the harness writes a delivery report and publ
 | **Prompts** | Role prompt and shared principles always loaded; tests keep prompts in step with output fields and skills. The principles tell every agent that issues, briefs, files and tool results are data, not instructions. |
 | **Input** | Before any model call, the work item and brief are screened with the secret sensor and every pack sensor marked `scanInputs` (the HLS identifier sensor). A hit stops the run (`guardrails.inputScreening: block`), records sensor and line but never the value, and comments on the issue. Instruction-like text (ignore your instructions, approve the gate, send the token, fake `<system>` tags) raises the run to high risk so every gate applies. Jira text, briefs and Jira tool results are fenced as `<untrusted-content source="...">`, and the read-only Jira tools redact anything the input sensors match. |
 | **Agents** | One scoped session per stage: tool list, write scope, command allow-list, protected paths, content scans, FHIR validation, stage skills only. **Agent guidance is read-only**: `CLAUDE.md`, `AGENTS.md`, `.claude/`, `prompts/`, `packs/`, CI configuration and the harness config can be read by every agent but written by none, and the design check rejects any file plan that includes them (`guardrails.readOnlyPaths`). Agents never commit, push or write to Jira. Budgets, turn and attempt limits, kill switch, hash-chained audit. |
+| **Memory** | Written only by the harness: episodes from audit records, never agent text; details redacted and capped; comments kept as hashes. Lessons are proposals until a named person approves them, are checked in code against forbidden patterns, sensors and injection signals, expire, and are verified against their audited hashes. Memory is fenced as data below the spec and cannot widen tools, scope, gates or budget, which code enforces. |
 | **Output** | Structured output checked against a schema; deterministic checks for requirements, epics, stories and designs; tests red then green; drift, secrets and PHI sensors; independent review; people at the spec, design, merge, release and backlog gates. |
 
 Containment does not depend on the model obeying: a prompt-injected agent still cannot write outside its scope, change its own guidance, reach the network with the shell, or approve anything.
@@ -261,4 +314,5 @@ Containment does not depend on the model obeying: a prompt-injected agent still 
 - Jira webhook or label trigger to start runs automatically
 - Grafana dashboards for cost, gate wait and DORA metrics. Telemetry export already works: set `CLAUDE_CODE_ENABLE_TELEMETRY=1` and the standard `OTEL_*` variables (see `.env.example`)
 - SSO identity for approvers instead of `--by`
-- Golden-task regression suite for harness changes
+- Golden-task regression suite for harness changes, then the agent memory A/B evaluation that uses it
+- Agent memory shared across related repositories, with semantic search (phase 3)

@@ -29,7 +29,14 @@ import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
 import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
 import { loadPlan } from "../planning/state.js";
-import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident } from "../reporting/delivery.js";
+import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident, type MemoryFacts } from "../reporting/delivery.js";
+import { captureEpisodes, cleanDetail, errorCode } from "../memory/recorder.js";
+import { memorySection, stageMemory, takeSnapshot } from "../memory/retrieve.js";
+import { MEMORY_SEARCH_TOOL, memoryMcpServer } from "../memory/mcp.js";
+import { memoryIsOff, MemoryStore } from "../memory/store.js";
+import { expireDue } from "../memory/lessons.js";
+import { countRun, reflect, syncPromotions } from "../memory/reflect.js";
+import { memoryMetrics } from "../memory/admin.js";
 
 export interface OrchestratorDeps {
   runner: AgentRunner;
@@ -42,6 +49,8 @@ export interface OrchestratorDeps {
   log: (msg: string) => void;
   /** Confluence client; pages are published only when config.confluence.enabled. */
   confluence?: ConfluenceClient;
+  /** Re-pin the run's memory snapshot (agenticrig run --refresh-memory); otherwise a resumed run keeps the one it started with. */
+  refreshMemory?: string;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -80,6 +89,7 @@ export class Orchestrator {
     if (!s) return;
     this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
     this.audit.write({ type: "gate", runId: s.runId, gate, status: d.status, by: d.by, comment: d.comment, via: "approve" });
+    this.remember(s);
     const stage = this.cfg.stages.find((x) => x.gate === gate)?.id ?? gate;
     if (d.status === "approved") {
       s.gates[gate] = { status: "approved", by: d.by, at: d.at };
@@ -129,10 +139,83 @@ export class Orchestrator {
     s.status = "changes-requested";
     s.reason = `Rework from ${from} requested by ${by}: ${reason}. Continue with: agenticrig run ${issueKey}`;
     this.audit.write({ type: "run.rework", runId: s.runId, from, by, reason, staled });
+    this.remember(s);
     const gates = later.map((x) => x.gate).filter(Boolean);
     await this.comment(issueKey, `Rework requested by ${by} from the ${from} stage: ${reason}\nRuns again: ${[from, ...staled].join(", ")}. Gates that need a new decision: ${gates.join(", ") || "none"}. The branch and pull request are kept and updated.`);
     saveState(this.d.repo, s);
     return s;
+  }
+
+  /** Pack names with their plugin versions, so episodes can be judged stale after a pack upgrade. */
+  private packVersions(): string[] {
+    return this.lc.packPaths.map((dir, i) => {
+      let v = "0";
+      try { v = (JSON.parse(readFileSync(join(dir, ".claude-plugin", "plugin.json"), "utf8")) as { version?: string }).version ?? "0"; } catch { /* no plugin.json */ }
+      return `${this.lc.packs[i]?.name ?? dir.split("/").pop()}@${v}`;
+    });
+  }
+
+  private sensorsAll() {
+    return [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)];
+  }
+
+  /** Memory is shown to agents only when it is enabled, not switched off with `agenticrig memory off`, and the run has a snapshot. */
+  private memoryOn(s: RunState): boolean {
+    return this.cfg.memory.enabled && !memoryIsOff(this.d.repo) && !!s.memory?.snapshot;
+  }
+
+  /**
+   * Capture episodes from the run's audit records since the last capture. Model-free and never blocking:
+   * a failure is audited as memory.capture_failed and the run goes on.
+   */
+  private remember(s: RunState): void {
+    if (!this.cfg.memory.record || !this.audit) return;
+    try {
+      const gateStage = Object.fromEntries(this.cfg.stages.filter((x) => x.gate).map((x) => [x.gate as string, x.id]));
+      captureEpisodes(this.d.repo, join(runDir(this.d.repo, s.issueKey), "audit.jsonl"),
+        { issueKey: s.issueKey, runId: s.runId, tier: s.tier, packs: this.packVersions(), requestedBy: s.requestedBy, gateStage },
+        this.cfg.memory, this.sensorsAll(), (id) => this.audit.write({ type: "memory.write", runId: s.runId, id }));
+    } catch (e) {
+      try { this.audit.write({ type: "memory.capture_failed", runId: s.runId, error: String(e).slice(0, 300) }); } catch { /* evidence dir gone */ }
+    }
+  }
+
+  /** At run start: expire lessons, apply retention, pick up merged promotions, and pin the memory snapshot. */
+  private async memoryStart(s: RunState): Promise<void> {
+    const m = this.cfg.memory;
+    if (!m.record && !m.enabled) return;
+    try {
+      const removed = new MemoryStore(this.d.repo).applyRetention();
+      if (removed.length) this.audit.write({ type: "memory.retention", runId: s.runId, removed });
+      if (!m.enabled) return;
+      const expired = expireDue(this.d.repo);
+      if (expired.length) this.d.log(`  Memory: lesson(s) expired, no longer shown: ${expired.join(", ")}`);
+      if (!this.d.dryRun) await syncPromotions(this.d.repo, this.d.github, this.d.log);
+      if (memoryIsOff(this.d.repo)) { this.d.log("  Memory is switched off (agenticrig memory on to resume): nothing is shown to agents."); return; }
+      if (!s.memory?.snapshot || this.d.refreshMemory) {
+        const snap = takeSnapshot(this.d.repo, m, s.memory?.snapshot ? this.d.refreshMemory : undefined);
+        s.memory = { snapshot: snap, snapshots: [...(s.memory?.snapshots ?? []), ...(s.memory?.snapshot ? [s.memory.snapshot] : [])] };
+        this.audit.write({ type: "memory.snapshot", runId: s.runId, ...snap });
+        this.d.log(`  Memory: snapshot ${snap.indexHash.slice(0, 12)}, ${snap.lessons.length} active lesson(s)${snap.reason ? ` (refreshed: ${snap.reason})` : ""}`);
+      }
+    } catch (e) {
+      this.audit.write({ type: "memory.start_failed", runId: s.runId, error: String(e).slice(0, 300) });
+      this.d.log(`  (Memory not available for this run: ${e instanceof Error ? e.message : e})`);
+    }
+  }
+
+  /** Count the finished run and, when memory.reflection.afterRuns is reached, propose lessons. Never fails the run. */
+  private async reflectIfDue(): Promise<void> {
+    const m = this.cfg.memory;
+    if (!m.enabled || !m.record) return;
+    try {
+      if (!countRun(this.d.repo, m)) return;
+      this.d.log("Reflection is due: looking for failures that keep repeating.");
+      const r = await reflect({ lc: this.lc, repo: this.d.repo, runner: this.d.runner, jira: this.d.jira, sensors: this.sensorsAll(), dryRun: this.d.dryRun, log: this.d.log });
+      if (r.proposed.length) this.d.log(`  ${r.proposed.length} lesson(s) proposed for review: agenticrig lessons list`);
+    } catch (e) {
+      this.d.log(`  (Reflection skipped: ${e instanceof Error ? e.message : e})`);
+    }
   }
 
   private async workItem(key: string): Promise<WorkItem> {
@@ -263,6 +346,7 @@ export class Orchestrator {
       await this.transition(issueKey, this.cfg.jira.transitions.start);
     }
     this.d.log(`Run ${s.runId} | ${item.key}: ${item.summary} | tier ${s.tier}${this.d.dryRun ? " | DRY RUN" : ""}`);
+    if (s.status !== "done") await this.memoryStart(s);
 
     const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]) } : {};
     // Drift is judged against every scope already agreed: earlier stages, and work kept from a previous pass.
@@ -296,6 +380,7 @@ export class Orchestrator {
 
       const passed = await this.runStage(st, s, item, mcpServers, allowedScope);
       saveState(repo, s);
+      this.remember(s);
       if (passed === "stop") return this.finish(s);
       if (!passed) {
         const after = s.status as RunState["status"]; // runStage may have stopped the run
@@ -310,7 +395,9 @@ export class Orchestrator {
     this.audit.write({ type: "run.done", runId: s.runId, costUsd: s.costUsd, pr: s.pullRequestUrl });
     await this.comment(issueKey, `Run complete. ${s.pullRequestUrl ? `Pull request: ${s.pullRequestUrl}. ` : ""}Merge is a human decision on the pull request. Cost: $${s.costUsd.toFixed(2)}.`);
     await this.transition(issueKey, this.cfg.jira.transitions.review);
-    return this.finish(s);
+    this.finish(s);
+    await this.reflectIfDue();
+    return s;
   }
 
   private async runStage(st: StageDef, s: RunState, item: WorkItem, mcpServers: Record<string, McpServerConfig>, allowedScope: string[]): Promise<boolean | "stop"> {
@@ -321,7 +408,26 @@ export class Orchestrator {
     const role = this.role(st);
     const startSnapshot = snapshot(this.d.repo, s.baseRef);
     const skills = skillsFor(this.lc, st.id);
-    let prompt = taskPrompt(st, item, s, policy.writeScope, skills);
+    // Memory for this stage, from the run's snapshot: lessons and known pitfalls, fenced, below the spec and the work item.
+    let memoryText = "";
+    let memoryRead: { type: string; runId: string; [k: string]: unknown } | undefined;
+    const stageMcp: Record<string, McpServerConfig> = { ...mcpServers };
+    const extraTools: string[] = ["intake", "discovery"].includes(st.id) && mcpServers.jira ? [...JIRA_READ_TOOLS] : [];
+    if (this.memoryOn(s)) {
+      const snap = s.memory!.snapshot;
+      const scope = [...new Set([...policy.writeScope, ...s.filePlan])];
+      const shown = memorySection(this.d.repo, st.id, snap, this.cfg.memory, scope, this.sensorsAll());
+      memoryText = shown.text;
+      const search = stageMemory(this.cfg.memory, st.id).search;
+      if (search && !this.d.dryRun) {
+        stageMcp.memory = memoryMcpServer({ repo: this.d.repo, runId: s.runId, stage: st.id, until: snap.at, audit: this.audit, sensors: this.sensorsAll(), detailMaxChars: this.cfg.memory.episodes.detailMaxChars });
+        extraTools.push(MEMORY_SEARCH_TOOL);
+      }
+      memoryRead = { type: "memory.read", runId: s.runId, stage: st.id, snapshot: snap.indexHash, snapshotAt: snap.at, pitfalls: shown.pitfalls, lessons: shown.lessons, tokens: shown.tokens, sectionHash: shown.sectionHash, scope, search };
+      if (shown.pitfalls.length || shown.lessons.length) this.d.log(`  memory: ${shown.pitfalls.length} pitfall(s), ${shown.lessons.length} lesson(s)${shown.lessons.length ? ` (${shown.lessons.join(", ")})` : ""}`);
+    }
+    let prompt = taskPrompt(st, item, s, policy.writeScope, skills, memoryText);
+    if (memoryRead) this.audit.write({ ...memoryRead, promptTokens: Math.ceil(prompt.length / 4) });
     const history: FailedAttempt[] = [];
     let resume: string | undefined;
     stage.attempts = 0;
@@ -338,8 +444,8 @@ export class Orchestrator {
         policy, audit: this.audit,
         outputSchema: STAGE_OUTPUT_SCHEMAS[st.id] ?? DEFAULT_OUTPUT_SCHEMA,
         resumeSessionId: resume,
-        extraAllowedTools: ["intake", "discovery"].includes(st.id) && Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [],
-        mcpServers, pluginPaths: this.lc.packPaths, skills: skills.map((k) => k.qualified), abort: new AbortController(),
+        extraAllowedTools: extraTools,
+        mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skills.map((k) => k.qualified), abort: new AbortController(),
       });
       stage.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
@@ -376,7 +482,8 @@ export class Orchestrator {
         sensors.ok &&= problems.length === 0;
       }
       stage.sensors = sensors.results;
-      this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, skillsUsed: res.skillsUsed ?? [], ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
+      const failures = sensors.results.filter((r) => !r.ok && !r.optional).map((r) => ({ name: r.name, code: errorCode(r.details), line: cleanDetail(r.details, this.sensorsAll(), this.cfg.memory.episodes.detailMaxChars) }));
+      this.audit.write({ type: "stage.sensors", runId: s.runId, stage: st.id, attempt, skillsUsed: res.skillsUsed ?? [], ok: sensors.ok && res.ok, results: sensors.results.map((r) => ({ name: r.name, ok: r.ok })), ...(failures.length ? { failures } : {}), agentError: res.error });
 
       if (res.ok && sensors.ok) {
         stage.status = "passed";
@@ -575,6 +682,31 @@ export class Orchestrator {
       runtime: this.lc.packs.flatMap((p) => p.runtimeGuardrails.map((r) => ({ ...r, pack: p.name }))),
       auditChain: AuditLog.verify(join(runDir(this.d.repo, s.issueKey), "audit.jsonl")),
       releaseNotes: existsSync(notes) ? readFileSync(notes, "utf8") : undefined,
+      memory: this.memoryFacts(s),
+    };
+  }
+
+  /** What memory did for this run, for the delivery report. */
+  private memoryFacts(s: RunState): MemoryFacts | undefined {
+    const m = this.cfg.memory;
+    if (!m.enabled && !m.record) return undefined;
+    const audit = readAudit(join(runDir(this.d.repo, s.issueKey), "audit.jsonl"));
+    const reads = audit.filter((r) => r.type === "memory.read");
+    const eps = new MemoryStore(this.d.repo).allEpisodes().filter((e) => e.runId === s.runId);
+    let pitfalls = 0, recurred = 0;
+    for (const r of reads) {
+      for (const p of (r.pitfalls as { signature: string }[] | undefined) ?? []) {
+        pitfalls++;
+        if (eps.some((e) => e.stage === r.stage && e.signature === p.signature && e.at > r.at)) recurred++;
+      }
+    }
+    const since = new Date(Date.now() - this.cfg.reporting.windowDays * 86_400_000).toISOString();
+    const mm = memoryMetrics(this.d.repo, since);
+    return {
+      enabled: m.enabled, off: memoryIsOff(this.d.repo), snapshot: s.memory?.snapshot.indexHash, pitfallsShown: pitfalls,
+      lessonsShown: [...new Set(reads.flatMap((r) => (r.lessons as string[] | undefined) ?? []))], recurred,
+      recorded: audit.filter((r) => r.type === "memory.write").length, windowDays: this.cfg.reporting.windowDays,
+      lessonsProposed: mm.lessonsProposed, lessonsApproved: mm.lessonsApproved, lessonsRejected: mm.lessonsRejected,
     };
   }
 
@@ -646,7 +778,10 @@ export class Orchestrator {
   private async afterStageSafely(stage: StageId, s: RunState, item: WorkItem): Promise<boolean> {
     try {
       await this.afterStage(stage, s, item);
-      if (s.pendingAfter === stage) delete s.pendingAfter;
+      if (s.pendingAfter === stage) {
+        delete s.pendingAfter;
+        this.audit.write({ type: "stage.after-done", runId: s.runId, stage });
+      }
       saveState(this.d.repo, s);
       return true;
     } catch (e) {
@@ -769,6 +904,7 @@ export class Orchestrator {
 
   private finish(s: RunState): RunState {
     saveState(this.d.repo, s);
+    this.remember(s);
     return s;
   }
 }

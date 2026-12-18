@@ -58,6 +58,36 @@ reporting:
   reworkLabels: [hotfix, incident-fix]
   # incidentJql: 'labels = incident AND issue in linkedIssues("{key}")'   # enables change fail rate and recovery time
 
+# Agent memory, owned by the harness (off by default). Episodes are facts from audit records; lessons are
+# proposed by `agenticrig reflect` and reach agents only after a person approves them. Every value is the default.
+memory:
+  enabled: false                 # show pitfalls, lessons and the memory search tool to agents
+  record: true                   # keep capturing episodes while enabled is false
+  scope: repo                    # project-group (sharing across repositories) is not built yet
+  episodes:
+    retentionDays: 180
+    pushLimit: 5                 # known pitfalls per stage
+    pushTokens: 600
+    halfLifeDays: 30
+    detailMaxChars: 280
+  lessons:
+    showLimit: 8
+    showTokens: 400
+    expiryDays: 90
+    approvers: []                # e.g. [lead@example.com]; empty = any named person except the only evidence's requester
+    twoApproversForTier: high    # lessons whose evidence reached this tier need two approvers
+    lessonsIssue: ""             # Jira issue that collects proposals, e.g. PROJ-123
+    targets: [config, sensor, claude-md, skill, memory-only]   # preferred order
+  reflection:
+    schedule: "0 6 * * 1"        # for a CI job running `agenticrig reflect`; the harness has no scheduler
+    afterRuns: 5                 # also reflect automatically after this many finished runs (0 = never)
+    minOccurrences: 3
+    minRuns: 2
+    model: sonnet
+    budgetUsd: 2.00
+  stages:                        # per-stage overrides of the defaults (see README)
+    review: { pitfalls: false, search: true }
+
 # Human gates by risk tier (running rigging).
 gates:
   low: []

@@ -57,7 +57,7 @@ export function commentsSection(item: WorkItem): string[] {
 }
 
 /** First-attempt task prompt for a stage. Facts only; behaviour lives in the stage's role prompt. */
-export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, writeScope: string[], skills: SkillInfo[] = []): string {
+export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, writeScope: string[], skills: SkillInfo[] = [], memory = ""): string {
   const a = artifactPaths(item.key);
   const lines = [
     `# Work item ${item.key}`,
@@ -79,6 +79,8 @@ export function taskPrompt(stage: StageDef, item: WorkItem, state: RunState, wri
     state.criteria.length ? `- Acceptance criteria: ${state.criteria.map((c) => `${c.id} ${c.criterion}`).join("; ")}` : "",
     "",
     ...runFacts(stage, state),
+    // Memory sits below the harness facts, the spec and the work item: it can inform, never overrule.
+    ...(memory ? [memory] : []),
     ...skillsSection(skills),
     "## Limits the harness enforces",
     writeScope.length ? `- You may write only to: ${writeScope.join(", ")}` : "- This stage is read-only.",

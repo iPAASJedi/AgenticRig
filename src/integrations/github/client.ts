@@ -60,6 +60,17 @@ export class GitHubRepo {
     return `https://github.com/${this.owner}/${this.repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?expand=1`;
   }
 
+  /** Whether a pull request (by its URL) has merged. Undefined without a token or for a URL on another repository. */
+  async pullRequestMerged(url: string): Promise<boolean | undefined> {
+    const m = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
+    if (!this.token || !m) return undefined;
+    const res = await this.f(`https://api.github.com/repos/${m[1]}/${m[2]}/pulls/${m[3]}`, {
+      headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    });
+    if (!res.ok) return undefined;
+    return !!((await res.json()) as { merged_at?: string | null }).merged_at;
+  }
+
   /**
    * Open a pull request with GITHUB_TOKEN. Without a token, returns the compare URL so a
    * person can open it; the merge gate is always a human reviewing that PR.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -20,6 +20,11 @@ import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { DryRunPlanRunner } from "./planning/dryRun.js";
 import { Planner } from "./planning/planner.js";
 import { PLAN_GATES, loadPlan, planDir, type PlanGateId } from "./planning/state.js";
+import { SECRET_SENSOR } from "./sensors/patterns.js";
+import { explainStage, memoryShow, verifyMemory } from "./memory/admin.js";
+import { decideLesson, getLesson, LessonError, loadLessons, purgeLesson } from "./memory/lessons.js";
+import { promoteLesson, reflect } from "./memory/reflect.js";
+import { memoryAudit, memoryDir, memoryIsOff, memoryOffFile, MemoryStore } from "./memory/store.js";
 
 const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 
@@ -28,13 +33,22 @@ Usage:
                                    requirements -> enhanced epic -> user stories -> Jira, with gates
   agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs, delivery report)
   agenticrig report <ISSUE-KEY> [--repo <path>]    write the delivery report (DORA metrics, time, cost) now; also published at release approval
-  agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]]
+  agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]] [--refresh-memory --reason "..."]
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
   agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "..." [--repo <path>]
                                    send a run back to a stage after its gates were approved; later stages run again
   agenticrig status <ISSUE-KEY> [--repo <path>]
   agenticrig kill [<ISSUE-KEY>] [--repo <path>]     stop runs before their next step
-  agenticrig verify-audit <ISSUE-KEY> [--repo <path>]
+  agenticrig verify-audit <ISSUE-KEY> [--memory] [--repo <path>]   --memory also checks agent memory
+  agenticrig explain <ISSUE-KEY> --stage <stage> [--repo <path>]  rebuild the memory a stage was shown, with its source runs
+
+Agent memory (off until memory.enabled: true):
+  agenticrig memory show|verify [--repo <path>]
+  agenticrig memory off|on [--by <name>]           stop or resume showing memory to agents (recording continues)
+  agenticrig memory purge --signature <sig> | --run <run-id> | --lesson <ID>  --by <name> --reason "..."
+  agenticrig reflect [--repo <path>]               propose lessons from failures that keep repeating
+  agenticrig lessons list [--repo <path>]
+  agenticrig lessons show|approve|reject|retire|renew <ID> --by <name> [--comment "..."]
   agenticrig doctor [--repo <path>] [--config <file>]
   agenticrig validate-fhir <file...> [--server <base>] [--jar <validator_cli.jar>] [--profile <url>] [--ig <pkg#ver>] [--json]
                                    FHIR R4 checks; --json prints an OperationOutcome
@@ -73,6 +87,7 @@ async function main(): Promise<number> {
       reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
+      memory: { type: "boolean" }, stage: { type: "string" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
     },
   });
   const [cmd, key, gateArg] = positionals;
@@ -98,7 +113,15 @@ async function main(): Promise<number> {
     console.log(`Kill switch set: ${target}. Delete the file to allow runs again.`);
     return 0;
   }
+  if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
+  if (cmd === "memory" || cmd === "lessons" || cmd === "reflect") return memoryCommand(cmd, key, gateArg, values, repo, configPath);
   if (!key) { console.error("Missing <ISSUE-KEY>.\n\n" + HELP); return 2; }
+  if (cmd === "explain") {
+    if (!values.stage) { console.error("Usage: agenticrig explain <ISSUE-KEY> --stage <stage>"); return 2; }
+    const lc = loadConfig(configPath);
+    console.log(explainStage(repo, key, values.stage, lc.config.memory, [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)]));
+    return 0;
+  }
   if (cmd === "status") {
     const p = loadPlan(repo, key);
     if (p) {
@@ -119,7 +142,11 @@ async function main(): Promise<number> {
     const planLog = join(planDir(repo, key), "audit.jsonl");
     const r = AuditLog.verify(existsSync(join(runDir(repo, key), "audit.jsonl")) || !existsSync(planLog) ? join(runDir(repo, key), "audit.jsonl") : planLog);
     console.log(r.ok ? `Audit chain intact (${r.records} records).` : `Audit chain BROKEN at record ${r.brokenAt}.`);
-    return r.ok ? 0 : 1;
+    if (!values.memory) return r.ok ? 0 : 1;
+    const lc = loadConfig(configPath);
+    const v = verifyMemory(repo, [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)]);
+    for (const l of v.lines) console.log(l);
+    return r.ok && v.ok ? 0 : 1;
   }
   if (cmd === "approve") {
     const gate = GateId.parse(gateArg);
@@ -213,9 +240,10 @@ async function main(): Promise<number> {
     const [owner, name] = [target.owner, target.repo];
     const github = dryRun ? undefined : new GitHubRepo(owner, name);
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(runDir(repo, key));
+    if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
     const orch = new Orchestrator(lc, {
       runner: dryRun ? new DryRunRunner(key) : new SdkAgentRunner(),
-      gate, jira, github, repo, dryRun, log: (m) => console.log(m),
+      gate, jira, github, repo, dryRun, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined,
       confluence: !dryRun && cfg.confluence?.enabled ? ConfluenceClient.fromEnv(cfg.confluence.baseUrl ?? cfg.jira.baseUrl) : undefined,
     });
     const s = await orch.run(key);
@@ -224,6 +252,106 @@ async function main(): Promise<number> {
   }
   console.error(`Unknown command "${cmd}".\n\n${HELP}`);
   return 2;
+}
+
+type Values = Record<string, string | boolean | string[] | undefined>;
+
+/** agenticrig memory | lessons | reflect: operate agent memory for the repository. */
+async function memoryCommand(cmd: string, sub: string | undefined, id: string | undefined, v: Values, repo: string, configPath: string): Promise<number> {
+  const lc = loadConfig(configPath);
+  const cfg = lc.config.memory;
+  const sensors = [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)];
+  const by = typeof v.by === "string" ? v.by : "";
+  const comment = typeof v.comment === "string" ? v.comment : undefined;
+  const needBy = () => { if (!by) { console.error("--by <name> is required: memory decisions carry a person's identity."); return false; } return true; };
+
+  if (cmd === "reflect") {
+    const dryRun = !!v["dry-run"];
+    const jira = !dryRun && process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
+    const r = await reflect({ lc, repo, runner: dryRun ? new DryRunRunner("reflection") : new SdkAgentRunner(), jira, sensors, dryRun, log: (m) => console.log(m) });
+    console.log(`Reflection: ${r.candidates.length} candidate(s), ${r.proposed.length} lesson(s) proposed, ${r.rejected.length} draft(s) rejected, $${r.costUsd.toFixed(2)}.`);
+    for (const x of r.rejected) console.log(`  rejected ${x.signature}: ${x.reason}`);
+    for (const x of r.noLesson) console.log(`  no lesson for ${x.signature}: ${x.reason}`);
+    return 0;
+  }
+
+  if (cmd === "memory") {
+    if (sub === "show" || !sub) { console.log(memoryShow(repo, cfg)); return 0; }
+    if (sub === "verify") {
+      const r = verifyMemory(repo, sensors);
+      for (const l of r.lines) console.log(l);
+      return r.ok ? 0 : 1;
+    }
+    if (sub === "off") {
+      mkdirSync(memoryDir(repo), { recursive: true });
+      writeFileSync(memoryOffFile(repo), `memory switched off by ${by || currentUser(repo)} at ${new Date().toISOString()}\n`);
+      memoryAudit(repo).write({ type: "memory.off", runId: "memory", by: by || currentUser(repo) });
+      console.log("Memory switched off: no pitfalls, lessons or memory search are shown to agents from the next stage on. Recording continues. Resume with: agenticrig memory on");
+      return 0;
+    }
+    if (sub === "on") {
+      if (memoryIsOff(repo)) { unlinkSync(memoryOffFile(repo)); memoryAudit(repo).write({ type: "memory.on", runId: "memory", by: by || currentUser(repo) }); }
+      console.log(cfg.enabled ? "Memory is on." : "The switch is on, but memory.enabled is false in the config, so nothing is shown yet.");
+      return 0;
+    }
+    if (sub === "purge") {
+      const reason = typeof v.reason === "string" ? v.reason.trim() : "";
+      if (!needBy() || !reason) { console.error('Usage: agenticrig memory purge --signature <sig> | --run <run-id> | --lesson <ID> --by <name> --reason "why"'); return 2; }
+      if (typeof v.lesson === "string") {
+        try { const t = purgeLesson(repo, v.lesson, by, reason); console.log(`${t.id} purged; a tombstone keeps its id and previous hash.`); return 0; } catch (e) { console.error(e instanceof Error ? e.message : e); return 1; }
+      }
+      const match = { signature: typeof v.signature === "string" ? v.signature : undefined, runId: typeof v.run === "string" ? v.run : undefined };
+      if (!match.signature && !match.runId) { console.error("Name what to purge: --signature, --run or --lesson."); return 2; }
+      const r = new MemoryStore(repo).purge(match, by, reason);
+      memoryAudit(repo).write({ type: "memory.purge", runId: "memory", by, reason, signature: match.signature, purgedRun: match.runId, removed: r.removed, segments: r.segments });
+      console.log(`${r.removed} episode(s) removed; ${r.segments.length} segment(s) re-chained with tombstones. Old and new segment hashes are in the memory audit log.`);
+      return 0;
+    }
+    console.error(`Unknown memory command "${sub}". Use show, verify, off, on or purge.`);
+    return 2;
+  }
+
+  // lessons
+  if (sub === "list" || !sub) {
+    const { lessons, problems } = loadLessons(repo);
+    if (!lessons.length) console.log("No lessons yet. They are proposed by: agenticrig reflect");
+    for (const { lesson: l, trusted } of lessons) {
+      console.log(`${l.id}  ${l.state.padEnd(10)} ${l.target.padEnd(11)} v${l.version}  ${l.scope.stages.join(",")}  ${l.statement}${trusted ? "" : "  [NOT TRUSTED: edited outside the CLI]"}`);
+      if (l.state === "proposed" && l.approvals.length) console.log(`        approvals so far: ${l.approvals.map((a) => a.by).join(", ")}`);
+      if (l.state === "active") console.log(`        expires ${l.expiresAt?.slice(0, 10)}${l.pr ? `, pull request ${l.pr}` : ""}`);
+    }
+    for (const p of problems) console.log(`warn  ${p}`);
+    return 0;
+  }
+  if (!id) { console.error(`Usage: agenticrig lessons ${sub} <ID>${sub === "show" ? "" : " --by <name>"}`); return 2; }
+  if (sub === "show") {
+    const x = getLesson(repo, id);
+    if (!x) { console.error(`No lesson ${id}.`); return 1; }
+    const eps = new Map(new MemoryStore(repo).allEpisodes().map((e) => [e.id, e]));
+    console.log(JSON.stringify({ ...x.lesson, trusted: x.trusted, problem: x.problem }, null, 2));
+    console.log("Evidence:");
+    for (const e of x.lesson.evidence) { const ep = eps.get(e); console.log(`  ${e}: ${ep ? `${ep.issueKey} ${ep.runId} ${ep.stage} attempt ${ep.attempt ?? "-"}: ${ep.detail}` : "(expired or purged)"}`); }
+    return 0;
+  }
+  if (!["approve", "reject", "retire", "renew"].includes(sub)) { console.error(`Unknown lessons command "${sub}". Use list, show, approve, reject, retire or renew.`); return 2; }
+  if (!needBy()) return 2;
+  try {
+    const l = decideLesson(repo, id, sub as "approve" | "reject" | "retire" | "renew", by, cfg.lessons, comment);
+    if (sub === "approve" && l.state === "proposed") { console.log(`${id}: approval recorded (${l.approvals.length} of 2). A second, different person must approve it before it is shown to agents.`); return 0; }
+    console.log(`${id} is ${l.state} (version ${l.version}).${l.state === "active" ? ` Shown to agents in ${l.scope.stages.join(", ")} from their next run's snapshot until ${l.expiresAt?.slice(0, 10)}.` : ""}`);
+    if (sub === "approve" && l.state === "active" && l.target !== "memory-only") {
+      let github: GitHubRepo | undefined;
+      try { const t = pullRequestTarget(repo, lc.config.github); github = process.env.GITHUB_TOKEN ? new GitHubRepo(t.owner, t.repo) : undefined; } catch { /* no remote */ }
+      await promoteLesson(repo, l, { github, defaultBranch: lc.config.project.defaultBranch, dryRun: !!v["dry-run"], log: (m) => console.log(m) });
+    }
+    if (cfg.lessons.lessonsIssue && process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN) {
+      try { await JiraClient.fromEnv(lc.config.jira.baseUrl).addComment(cfg.lessons.lessonsIssue, `[AgenticRig] Lesson ${id} is now ${l.state} (decided by ${by}${comment ? `: ${comment}` : ""}).`); } catch { /* best effort */ }
+    }
+    return 0;
+  } catch (e) {
+    if (e instanceof LessonError) { console.error(e.message); return 3; }
+    throw e;
+  }
 }
 
 main().then((code) => process.exit(code), (e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

@@ -80,6 +80,15 @@ export class DryRunRunner implements AgentRunner {
       case "release":
         this.write(req, `docs/agenticrig/${k}/release-notes.md`, `# Release notes for ${k}\n\nDry run.\n`, denials);
         return { ...base, structured: { summary: "Release notes drafted (dry run)." } };
+      case "reflection": {
+        // One memory-only lesson for the first candidate, citing all its evidence (dry run).
+        const c = req.prompt.match(/- signature: (.+?) \| stage: (\S+) \|.*?\| evidence: ([\w,]+) \|/);
+        if (!c) return { ...base, structured: { lessons: [], noLesson: [], summary: "No candidates (dry run)." } };
+        return { ...base, structured: {
+          lessons: [{ signature: c[1], statement: `At the ${c[2]} stage, look for the cause recorded as ${c[1]} before you return your output.`, stages: [c[2]], paths: [], target: "memory-only", suggestedChange: "", evidence: c[3].split(",") }],
+          noLesson: [], summary: "One lesson drafted (dry run).",
+        } };
+      }
       default:
         return { ...base, structured: { summary: `Nothing to do for ${req.stage.id} (dry run).` } };
     }

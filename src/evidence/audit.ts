@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 
@@ -29,25 +29,36 @@ function digest(r: Omit<AuditRecord, "hash">): string {
 export class AuditLog {
   private seq = 0;
   private prevHash = GENESIS;
+  /** File size after this instance last read or wrote it; a different size means another writer appended. */
+  private size = -1;
 
   constructor(private readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path)) {
-      const lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
-      if (lines.length) {
-        const last = JSON.parse(lines[lines.length - 1]) as AuditRecord;
-        this.seq = last.seq;
-        this.prevHash = last.hash;
-      }
+    this.sync();
+  }
+
+  private sync(): void {
+    if (!existsSync(this.path)) { this.seq = 0; this.prevHash = GENESIS; this.size = 0; return; }
+    const text = readFileSync(this.path, "utf8");
+    const lines = text.split("\n").filter(Boolean);
+    if (lines.length) {
+      const last = JSON.parse(lines[lines.length - 1]) as AuditRecord;
+      this.seq = last.seq;
+      this.prevHash = last.hash;
     }
+    this.size = Buffer.byteLength(text);
   }
 
   write(event: AuditEvent): void {
+    // Several writers may share one log (a run and an approval, reflection and lesson decisions): chain to the real last record.
+    if ((existsSync(this.path) ? statSync(this.path).size : 0) !== this.size) this.sync();
     const base = { ...event, seq: this.seq + 1, at: new Date().toISOString(), prevHash: this.prevHash };
     const record: AuditRecord = { ...base, hash: digest(base) };
-    appendFileSync(this.path, JSON.stringify(record) + "\n");
+    const line = JSON.stringify(record) + "\n";
+    appendFileSync(this.path, line);
     this.seq = record.seq;
     this.prevHash = record.hash;
+    this.size += Buffer.byteLength(line);
   }
 
   /** Returns the first broken sequence number, or null when the chain is intact. */

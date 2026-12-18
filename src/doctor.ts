@@ -31,6 +31,10 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
     else if (pre) ok(`prompt preamble: ${pre}`);
     for (const [stage, prompt] of Object.entries(lc.config.planning.prompts)) if (!existsSync(resolveAsset(lc.root, prompt))) fail(`planning prompt for ${stage} missing: ${prompt}`);
     ok(`planning: NFR categories ${lc.config.planning.requiredNfrCategories.join(", ")}; stories up to ${lc.config.planning.maxStoryPoints} points; published as ${lc.config.planning.storyIssueType}`);
+    const mem = lc!.config.memory;
+    ok(mem.enabled
+      ? `Agent memory: on${existsSync(join(repo, ".agenticrig", "memory", "OFF")) ? " but switched OFF (agenticrig memory on)" : ""}; pitfalls up to ${mem.episodes.pushLimit}, lessons up to ${mem.lessons.showLimit} per stage; reflection after ${mem.reflection.afterRuns || "no"} run(s), schedule "${mem.reflection.schedule}"${mem.lessons.lessonsIssue ? `; proposals on ${mem.lessons.lessonsIssue}` : ""}. Details: agenticrig memory show`
+      : `Agent memory: off (memory.enabled is false)${mem.record ? "; episodes are still recorded, so turning it on starts with history" : ""}`);
   } catch (e) {
     fail(`config: ${e instanceof Error ? e.message : e}`);
   }

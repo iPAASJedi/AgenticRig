@@ -17,3 +17,15 @@ test("hash chain verifies, survives reopen, and detects tampering", () => {
   assert.equal(r.ok, false);
   assert.equal(r.brokenAt, 2);
 });
+
+test("two writers on one log keep a single intact chain", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const p = join(mkdtempSync(join(tmpdir(), "audit-")), "a.jsonl");
+  const a = new AuditLog(p), b = new AuditLog(p);
+  a.write({ type: "x", runId: "r" });
+  b.write({ type: "y", runId: "r" });
+  a.write({ type: "z", runId: "r" });
+  assert.deepEqual(AuditLog.verify(p), { ok: true, brokenAt: null, records: 3 });
+});

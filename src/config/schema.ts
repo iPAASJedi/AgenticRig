@@ -173,6 +173,66 @@ export const ReportingConfig = z.object({
 });
 export type ReportingConfig = z.infer<typeof ReportingConfig>;
 
+/** Where a lesson is folded in once approved, in order of preference: rules beat reminders. */
+export const LessonTarget = z.enum(["config", "sensor", "claude-md", "skill", "memory-only"]);
+export type LessonTarget = z.infer<typeof LessonTarget>;
+
+/** Per-stage memory switches; unset values take the defaults in src/memory/retrieve.ts (STAGE_MEMORY_DEFAULTS). */
+export const StageMemory = z.object({ pitfalls: z.boolean().optional(), lessons: z.boolean().optional(), search: z.boolean().optional() });
+export type StageMemory = z.infer<typeof StageMemory>;
+
+/**
+ * Agent memory, owned by the harness. Episodes are facts derived from audit records; lessons are
+ * proposed by a reflection job and reach agents only after a person approves them. Off by default.
+ */
+export const MemoryConfig = z.object({
+  /** Master switch for showing memory to agents (pitfalls, lessons, the memory search tool). */
+  enabled: z.boolean().default(false),
+  /** Keep capturing episodes even while enabled is false, so turning memory on starts with history. */
+  record: z.boolean().default(true),
+  /** repo: memory belongs to one repository. project-group (sharing across repositories) is phase 3, not built yet. */
+  scope: z.enum(["repo", "project-group"]).default("repo"),
+  groups: z.record(z.string(), z.array(z.string())).default({}),
+  episodes: z.object({
+    retentionDays: z.number().int().min(1).max(3650).default(180),
+    pushLimit: z.number().int().min(0).max(20).default(5),
+    pushTokens: z.number().int().min(50).max(4000).default(600),
+    halfLifeDays: z.number().min(1).max(365).default(30),
+    detailMaxChars: z.number().int().min(40).max(1000).default(280),
+  }).default({ retentionDays: 180, pushLimit: 5, pushTokens: 600, halfLifeDays: 30, detailMaxChars: 280 }),
+  lessons: z.object({
+    showLimit: z.number().int().min(0).max(20).default(8),
+    showTokens: z.number().int().min(50).max(4000).default(400),
+    expiryDays: z.number().int().min(1).max(730).default(90),
+    /** People who may approve lessons. Empty: any named person except the requester of the only evidence run. */
+    approvers: z.array(z.string()).default([]),
+    /** Lessons whose evidence reached this risk tier need two different approvers. */
+    twoApproversForTier: RiskTier.default("high"),
+    /** Jira issue that collects lesson proposals for review, e.g. PROJ-123. Empty: proposals are only printed and kept as files. */
+    lessonsIssue: z.string().default(""),
+    targets: z.array(LessonTarget).min(1).default(["config", "sensor", "claude-md", "skill", "memory-only"]),
+  }).default({ showLimit: 8, showTokens: 400, expiryDays: 90, approvers: [], twoApproversForTier: "high", lessonsIssue: "", targets: ["config", "sensor", "claude-md", "skill", "memory-only"] }),
+  reflection: z.object({
+    /** Cron schedule for running `agenticrig reflect` from CI or a scheduler; the harness has no scheduler of its own. */
+    schedule: z.string().default("0 6 * * 1"),
+    /** Reflect automatically after this many finished runs (0 = only when `agenticrig reflect` is run). */
+    afterRuns: z.number().int().min(0).default(5),
+    minOccurrences: z.number().int().min(2).default(3),
+    minRuns: z.number().int().min(1).default(2),
+    model: z.string().default("sonnet"),
+    budgetUsd: z.number().positive().default(2),
+  }).default({ schedule: "0 6 * * 1", afterRuns: 5, minOccurrences: 3, minRuns: 2, model: "sonnet", budgetUsd: 2 }),
+  stages: z.record(z.string(), StageMemory).default({}),
+}).superRefine((m, ctx) => {
+  if (m.enabled && !m.record) ctx.addIssue({ code: "custom", path: ["record"], message: "memory.enabled is true but memory.record is false: there would be nothing to recall" });
+  if (m.scope === "project-group") {
+    ctx.addIssue({ code: "custom", path: ["scope"], message: Object.keys(m.groups).length
+      ? "memory.scope project-group (sharing across repositories) is not built yet (AGNTRIG-126); use scope: repo"
+      : "memory.scope project-group needs memory.groups, and is not built yet (AGNTRIG-126); use scope: repo" });
+  }
+});
+export type MemoryConfig = z.infer<typeof MemoryConfig>;
+
 export const Config = z.object({
   version: z.literal(1),
   project: z.object({
@@ -228,5 +288,6 @@ export const Config = z.object({
   planning: PlanningConfig.default(PlanningConfig.parse({})),
   confluence: ConfluenceConfig.optional(),
   reporting: ReportingConfig.default(ReportingConfig.parse({})),
+  memory: MemoryConfig.default(MemoryConfig.parse({})),
 });
 export type Config = z.infer<typeof Config>;
