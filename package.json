@@ -12,8 +12,8 @@
     "node": ">=18.14"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json && tsc -p packs/hls/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packs/hls/tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "agenticrig": "tsx src/cli.ts",
     "dry-run": "tsx src/cli.ts run DEMO-1 --dry-run --yes"

@@ -24,7 +24,7 @@ function config(screening = "block", packs = "  - packs/core\n  - packs/hls\n") 
   writeFileSync(join(dir, "agenticrig.config.yaml"), cfg);
   return loadConfig(join(dir, "agenticrig.config.yaml"));
 }
-const lc = config();
+const lc = await config();
 const sensors = [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)];
 
 /** A runner that records every model call, then behaves like the dry runner. */
@@ -91,13 +91,13 @@ test("a work item with personal data or a secret stops before any model call", a
   assert.doesNotMatch(audit, /123-45-6789/, "the value is never recorded");
 
   issue(repo, "GR-3", "Use token ghp_" + "a".repeat(36) + " for the build.");
-  assert.equal((await new Orchestrator(config("block", "  - packs/core\n"), { runner: new DryRunRunner("GR-3"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("GR-3")).status, "escalated", "secrets are screened without any pack");
+  assert.equal((await new Orchestrator(await config("block", "  - packs/core\n"), { runner: new DryRunRunner("GR-3"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("GR-3")).status, "escalated", "secrets are screened without any pack");
 });
 
 test("inputScreening: warn continues and records it; off skips it", async () => {
   const repo = tempRepo();
   issue(repo, "GR-4", "Patient with MRN: 4455667788 cannot log in.");
-  const warn = config("warn");
+  const warn = await config("warn");
   const s = await new Orchestrator(warn, { runner: new DryRunRunner("GR-4"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("GR-4");
   assert.equal(s.status, "done", s.reason);
   assert.match(readFileSync(join(runDir(repo, "GR-4"), "audit.jsonl"), "utf8"), /"type":"input.warning"/);
@@ -151,10 +151,10 @@ test("delivery still runs end to end with every guardrail on", async () => {
   assert.equal(s.tier, "medium");
 });
 
-test("additionalReadOnlyPaths extends the defaults: readable, never writable", () => {
+test("additionalReadOnlyPaths extends the defaults: readable, never writable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "guard-ro-"));
   writeFileSync(join(dir, "agenticrig.config.yaml"), readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace("  readOnlyPaths:", "  additionalReadOnlyPaths: [\"data/synthetic-patients.json\"]\n  readOnlyPaths:"));
-  const ro = allReadOnlyPaths(loadConfig(join(dir, "agenticrig.config.yaml")));
+  const ro = allReadOnlyPaths(await loadConfig(join(dir, "agenticrig.config.yaml")));
   assert.ok(ro.includes("CLAUDE.md") && ro.includes("data/synthetic-patients.json"));
   const policy = { stage: "test", cwd: "/repo", writeScope: ["**"], bashAllow: [], protectedPaths: [], contentSensors: [], denyWrite: [{ globs: ro, reason: "read-only" }] };
   assert.equal(evaluateToolCall("Read", { file_path: "/repo/data/synthetic-patients.json" }, policy).allow, true);

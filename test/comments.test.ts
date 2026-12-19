@@ -20,7 +20,7 @@ function config() {
   writeFileSync(join(dir, "agenticrig.config.yaml"), cfg);
   return loadConfig(join(dir, "agenticrig.config.yaml"));
 }
-const lc = config();
+const lc = await config();
 
 const c = (id: string, text: string, created: string, author = "Product Owner"): JiraComment => ({ id, author, created, text });
 const DECISIONS = "Decisions (product owner, 14 Dec 2026)\nQ2: a review outcome returns 200, not 202.\nQ6: former family names are out of scope (MYHLTH-6).";

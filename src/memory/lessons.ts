@@ -1,6 +1,7 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LessonTarget, MemoryConfig, RiskTier } from "../config/schema.js";
+import { withFileLock } from "../util/lock.js";
 import { lessonsDir, memoryAudit, memoryAuditPath, sha256 } from "./store.js";
 
 /**
@@ -71,19 +72,7 @@ const lockPath = (repo: string) => join(lessonsDir(repo), ".lock");
 /** Hold lessons/.lock while allocating an id or writing a record. A lock older than a minute is taken over. */
 export function withLessonLock<T>(repo: string, fn: () => T): T {
   mkdirSync(lessonsDir(repo), { recursive: true });
-  const p = lockPath(repo);
-  for (let i = 0; ; i++) {
-    try {
-      closeSync(openSync(p, "wx"));
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      if (existsSync(p) && Date.now() - statSync(p).mtimeMs > LOCK_STALE_MS) { try { unlinkSync(p); } catch { /* raced */ } continue; }
-      if (i > 200) throw new Error(`Lessons are locked by another process (${p}). If none is running, remove the lock file.`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  try { return fn(); } finally { try { unlinkSync(p); } catch { /* already gone */ } }
+  return withFileLock(lockPath(repo), fn, LOCK_STALE_MS);
 }
 
 function lessonFiles(repo: string): string[] {

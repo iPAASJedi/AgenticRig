@@ -34,11 +34,11 @@ test("requirements: testable, unambiguous, singular, measurable, required NFR ca
   for (const m of [/FR-1: write the statement with "shall"/, /vague wording \(user-friendly, fast\)/, /FR-1: duplicate id/, /more than one "shall"/, /F-3: functional requirements need ids like FR-1/, /NFR-1: an NFR needs a measurable fit criterion/, /Missing non-functional categories this project requires: security, availability, observability/]) assert.match(p, m);
 });
 
-test("the HLS pack makes privacy and compliance NFRs mandatory", () => {
+test("the HLS pack makes privacy and compliance NFRs mandatory", async () => {
   const dir = mkdtempSync(join(tmpdir(), "plan-hls-"));
   const base = readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8");
   writeFileSync(join(dir, "agenticrig.config.yaml"), base.replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n"));
-  const lc = loadConfig(join(dir, "agenticrig.config.yaml"));
+  const lc = await loadConfig(join(dir, "agenticrig.config.yaml"));
   assert.deepEqual(lc.config.planning.requiredNfrCategories, ["security", "performance", "availability", "observability", "privacy", "compliance"]);
   assert.match(checkRequirements(reqsOut([fr("FR-1", "The service shall store each preference."), ...goodNfrs]), lc.config.planning).join(), /privacy, compliance/);
 });
@@ -77,10 +77,10 @@ test("markdown to ADF: headings, lists, tables, code blocks and marks", () => {
   assert.equal(doc.content[5].attrs?.language, "gherkin");
 });
 
+const BASE_PLAN_LC = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
 function planner(repo: string, gate = new FileGate(planDir(repo, "PLAN-1")), runner: AgentRunner = new DryRunPlanRunner()) {
-  const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
   const log: string[] = [];
-  return { p: new Planner(lc, { runner, gate, repo, dryRun: true, log: (m) => log.push(m) }), log };
+  return { p: new Planner(BASE_PLAN_LC, { runner, gate, repo, dryRun: true, log: (m) => log.push(m) }), log };
 }
 const decide = (repo: string, gate: "requirements" | "epic" | "backlog", status: "approved" | "rejected", comment?: string) =>
   FileGate.decide(planDir(repo, "PLAN-1"), gate, { status, by: "product.owner@example.com", comment });
@@ -152,7 +152,7 @@ test("content scan: personal data in planning output is sent back", async () => 
   } };
   const dir = mkdtempSync(join(tmpdir(), "plan-hls-"));
   writeFileSync(join(dir, "agenticrig.config.yaml"), readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n"));
-  const hls = loadConfig(join(dir, "agenticrig.config.yaml"));
+  const hls = await loadConfig(join(dir, "agenticrig.config.yaml"));
   const s = await new Planner(hls, { runner: leaky, gate: new FileGate(planDir(repo, "PLAN-1")), repo, dryRun: true, log: () => {} }).plan("PLAN-1");
   assert.equal(s.status, "escalated");
   const scan = s.stages.requirements!.sensors!.find((r) => r.name === "content-scan")!;
@@ -180,7 +180,7 @@ test("publish: updates the epic keeping its original text, creates child stories
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const jira = new JiraClient({ baseUrl: "https://example.atlassian.net", email: "a@example.com", apiToken: "t", fetchImpl });
-  const cfg = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`).config.planning;
+  const cfg = (await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`)).config.planning;
   await assert.rejects(publishPlan(jira, s, cfg, "PLAN", () => {}, () => {}), /500/);
   assert.deepEqual(s.published.stories, { S1: "PLAN-100", S2: "PLAN-101" });
   const epicPut = calls.find((c) => c.method === "PUT")!;

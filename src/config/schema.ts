@@ -22,13 +22,18 @@ export const SensorDef = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("builtin"),
-    name: z.enum(["secrets", "drift", "file-exists", "patterns", "progress", "fhir-r4"]),
+    name: z.enum(["secrets", "drift", "file-exists", "patterns", "progress"]),
     /** For file-exists: path template, {issue} is replaced with the issue key. */
     path: z.string().optional(),
-    /** For fhir-r4: profile canonical URL passed to $validate / the official validator. */
-    profile: z.string().optional(),
-    /** For fhir-r4: implementation guides for the official validator, e.g. hl7.fhir.us.core#6.1.0. */
-    igs: z.array(z.string()).optional(),
+    /** Optional sensors report but never fail the stage. */
+    optional: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("pack"),
+    /** Name of a sensor registered by an enabled vertical pack plugin. */
+    name: z.string(),
+    /** Pack-specific sensor options (e.g. schema/profile URLs or implementation guides). */
+    options: z.record(z.string(), z.unknown()).default({}),
     /** Optional sensors report but never fail the stage. */
     optional: z.boolean().optional(),
   }),
@@ -85,6 +90,8 @@ export const PlanningConfig = z.object({
   gates: z.record(RiskTier, z.array(z.enum(["requirements", "epic"]))).default({ low: [], medium: ["requirements"], high: ["requirements", "epic"] }),
   /** Non-functional categories every requirements set must cover. Packs can add to this. */
   requiredNfrCategories: z.array(z.string()).default(["security", "performance", "availability", "observability"]),
+  /** Named standards accepted as measurable NFR fit criteria on top of core defaults. Packs can add to this. */
+  measurableStandards: z.array(z.string()).default([]),
   storyPointScale: z.array(z.number().int().positive()).default([1, 2, 3, 5, 8, 13]),
   /** Stories estimated above this must be split. */
   maxStoryPoints: z.number().int().positive().default(8),
@@ -131,13 +138,13 @@ export const ConfluenceConfig = z.object({
   enabled: z.boolean().default(false),
   /** Defaults to jira.baseUrl: Jira and Confluence share an Atlassian site. */
   baseUrl: z.string().url().optional(),
-  /** Space key from the space URL, e.g. MyHealthAp for /wiki/spaces/MyHealthAp. */
+  /** Space key from the space URL, e.g. ENG for /wiki/spaces/ENG. */
   spaceKey: z.string(),
   /** Page that epic pages go under, and story pages without an epic page. Defaults to the space home page. */
   parentPageId: z.string().optional(),
   /** Where ADR pages go. Default: under the story's solution design page. Set a page id to keep one ADR log for the space. */
   adrParentPageId: z.string().optional(),
-  /** Put before "ADR-0001: ..." when several repositories share one space, e.g. "MyHealthApp". */
+  /** Put before "ADR-0001: ..." when several repositories share one space, e.g. "order-service". */
   adrTitlePrefix: z.string().optional(),
   /** Which pages to keep. */
   pages: z.object({
@@ -267,6 +274,10 @@ export const Config = z.object({
     repo: z.string(),
     branchPrefix: z.string().default("agenticrig/"),
     draftPullRequests: z.boolean().default(true),
+    /** GitHub API base URL (override for GitHub Enterprise Server, e.g. https://github.corp.example/api/v3). */
+    apiBaseUrl: z.string().url().optional(),
+    /** GitHub web base URL (override for GitHub Enterprise Server, e.g. https://github.corp.example). */
+    webBaseUrl: z.string().url().optional(),
   }),
   models: z.object({ default: z.string().default("sonnet") }).default({ default: "sonnet" }),
   budgets: z.object({

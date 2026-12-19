@@ -94,13 +94,13 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 110 tests, no API key needed
+npm run typecheck && npm test # 159 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
 
-# Check FHIR R4 files by hand (exit code 1 on errors; --json prints an OperationOutcome):
-npx tsx src/cli.ts validate-fhir test/fixtures/fhir/patient-invalid.json
+# Run a CLI command contributed by a vertical pack (e.g. HLS pack FHIR R4 checks):
+npx tsx src/cli.ts pack hls validate-fhir test/fixtures/fhir/patient-invalid.json --json
 ```
 
 ### Connect Jira 
@@ -112,11 +112,11 @@ npx tsx src/cli.ts validate-fhir test/fixtures/fhir/patient-invalid.json
 
 Agents get **read-only** Jira tools (`get_issue`, `search_issues`) through an in-process MCP server. Only the orchestrator writes to Jira: run status, gate requests, escalations and the coverage table.
 
-### Connect GitHub (iPAASJedi/AgenticRig)
+### Connect GitHub
 
 - The orchestrator creates a branch `agenticrig/<KEY>-<summary>`, commits after the build stage, and pushes after review **using your own git credentials**. Agents can never push: `git push` is always denied by the guard.
 - Set `GITHUB_TOKEN` (fine-grained, "Pull requests: read and write" on the target repo) to open the PR automatically as a draft. Without it, the harness prints a link to open the PR yourself.
-- PRs go to `GITHUB_REPOSITORY` or `github.owner`/`github.repo` in the config (default `iPAASJedi/AgenticRig`). Point it at the repository the harness delivers into.
+- PRs go to the target repository's `origin` remote (falling back to `GITHUB_REPOSITORY` or `github.owner`/`github.repo` in config). For GitHub Enterprise Server, set `github.apiBaseUrl` and `github.webBaseUrl`.
 
 ### Model access
 
@@ -133,7 +133,8 @@ agenticrig report <KEY>                                 # delivery report now (a
 agenticrig status <KEY>
 agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
 agenticrig verify-audit <KEY> [--memory]                # check the audit hash chain (and agent memory)
-agenticrig doctor                                       # config, model, Jira, GitHub and repo checks
+agenticrig doctor                                       # config, model, Jira, GitHub, pack plugins and repo checks
+agenticrig pack <pack-name> <command> [args...]         # run a CLI command contributed by a vertical pack (e.g. pack hls validate-fhir)
 
 # Agent memory (off until memory.enabled: true)
 agenticrig memory show | verify                         # what is stored, lessons by state, metrics; integrity checks
@@ -176,10 +177,10 @@ Everything lives in [`agenticrig.config.yaml`](agenticrig.config.yaml). A target
 
 ## Packs (vertical extensions)
 
-A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` that can assign **skills to stages**, and add **pattern sensors**, **content validators** (run on the whole file before a write), **sensors** and the stages they run in, **protected paths**, **risk rules** and **required NFR categories** for planning. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
+A pack is a [Claude Code plugin](https://code.claude.com/docs/en/plugins) folder (skills, agents, hooks, MCP servers) plus an `agenticrig-pack.json` and an optional TypeScript/ESM `PackPlugin` (`plugin: "dist/index.js"`, loaded dynamically via `src/packs/plugin.ts` with zero core imports). A pack can assign **skills to stages**, and add **pattern sensors**, **content validators** (run on the whole file before a write), **pack sensors** (`type: "pack"`) and the stages they run in, **doctor checks**, **pack CLI commands**, **protected paths**, **risk rules**, **required NFR categories** and **measurable standards** for planning. Packs only add: they cannot lower a risk tier, remove a stage's sensors or redefine a sensor the config already defines. The core never changes.
 
 - `packs/core`: a skill per discipline: requirements writing, product outcomes, user stories, Gherkin criteria, legacy characterisation, solution design, ADR writing, test design, secure coding, code review, release runbooks, traceability.
-- `packs/hls`: healthcare and life sciences, built around HIPAA (45 CFR Parts 160 and 164). Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; and skills cover technical safeguards, de-identification and breach response. It also validates FHIR R4: built-in structural checks before every write and in the test and build stages, with the official HL7 validator or a server's `$validate` as optional deeper layers (`agenticrig validate-fhir` runs the same checks by hand). See [`packs/hls/README.md`](packs/hls/README.md), the HIPAA control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml) and the FHIR check map in [`packs/hls/fhir/checks.yaml`](packs/hls/fhir/checks.yaml). Enable it in `packs:`.
+- `packs/hls`: bundled healthcare and life sciences vertical pack, built around HIPAA (45 CFR Parts 160 and 164) and FHIR R4. Five sensors block Safe Harbor identifiers, PHI in logs, unencrypted transport and weakened TLS or crypto before they are written; protected paths keep real clinical data (HL7, X12, DICOM, extracts) out of reach; risk rules make PHI work high risk; skills cover technical safeguards, de-identification and breach response; and its `PackPlugin` (`packs/hls/src/index.ts`) registers the `fhir-r4` pre-write validator, `fhir-r4` pack sensor, `doctor` checks and `agenticrig pack hls validate-fhir` command. See [`packs/hls/README.md`](packs/hls/README.md), the HIPAA control map in [`packs/hls/hipaa/controls.yaml`](packs/hls/hipaa/controls.yaml) and the FHIR check map in [`packs/hls/fhir/checks.yaml`](packs/hls/fhir/checks.yaml). Enable it in `packs:`.
 
 ## Evidence produced per run
 
@@ -209,8 +210,8 @@ src/
   planning/       planner.ts (plan lane), quality.ts (requirement, epic and INVEST checks), render.ts, publish.ts, types.ts, dryRun.ts
   agents/         runner.ts (Agent SDK session per stage), dryRun.ts (offline runner), outputs.ts (structured outputs)
   guards/         policy.ts (pure guard), hooks.ts (PreToolUse, PostToolUse, PermissionDenied)
-  sensors/        runner.ts (command and built-in sensors), patterns.ts (secrets and pack patterns)
-  fhir/           validate.ts (built-in R4 checks), external.ts ($validate, HL7 validator), r4.ts, cli.ts
+  sensors/        runner.ts (command, built-in and pack sensors), patterns.ts (secrets and pack patterns)
+  packs/          plugin.ts (generic PackPlugin SPI and dynamic ESM loader)
   gates/          gates.ts (file, interactive, dry-run auto-approve)
   evidence/       audit.ts (hash chain), traceability.ts
   memory/         store.ts (episode segments, index, retention, purge), recorder.ts (episodes from audit records), retrieve.ts (ranking, prompt sections, snapshot),
@@ -218,10 +219,10 @@ src/
   reporting/      delivery.ts (DORA, time, cost, guardrails)
   integrations/   jira/ (REST client, Markdown to ADF, read-only MCP tools), confluence/ (v2 page client, publisher), github/ (branch, commit, push, PR)
   budget/         budget.ts
+  util/           exec.ts, lock.ts (advisory file locks)
 prompts/          common.md (shared operating principles), one role prompt (the contract) per stage, delivery and planning, and reflection.md
-packs/            core and hls plugin packs
-scripts/          install-fhir-validator.sh
-test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, orchestrator end to end)
+packs/            core (generic SDLC skills) and hls (bundled vertical pack with its own PackPlugin in packs/hls/src/)
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, hardening, orchestrator end to end)
 ```
 
 ## Validation results on the Jira issue
@@ -272,7 +273,7 @@ A new run starts with no knowledge of what went wrong last time, so it repeats a
 
 **Episodes.** Each has a signature that groups repeats (`build:guard_block:write scope:package.json`, `build:check_failed:tests-green:TS2345`), a detail of at most 280 characters, redacted with the secret and pack sensors with record numbers stripped, and a resolution (fixed on the next attempt by changing these files, approved after rework, and so on). Prompt text, agent output, tool results, file contents and reviewer comments are never stored; a rejection's comment is kept only as a hash. Episodes expire after `retentionDays` (180); whole monthly files are deleted, so a file's hash chain is never rewritten.
 
-**What each stage sees.** At run start the harness pins a **snapshot** of memory in the run's state and audit log, so every stage of the run recalls the same memory and a resumed run keeps it (`--refresh-memory --reason` re-pins it). Each stage then gets two fenced sections, below the harness facts, the spec and the work item: **Lessons for this repository** (`memory:lessons`, at most 8 lessons and about 400 tokens) and **Known pitfalls in this repository** (`memory:episodes`, at most 5 and about 600 tokens). Pitfalls are ranked by `ln(1 + count) x 2^(-age_days / 30) x (1 + 0.5 x overlap with the stage's file plan)`. Stages from discovery on can also call the read-only **memory search** tool (`mcp__memory__search`: at most 20 results, redacted, fenced, audited). The review stage gets no pitfalls, so earlier failures do not colour it, and only lessons written for review. Override any default per stage in `memory.stages`. Every stage records what it was shown (`memory.read`), and `agenticrig explain <KEY> --stage <stage>` rebuilds it and names the runs it came from.
+**What each stage sees.** At run or plan start the harness pins a **snapshot** of memory in the state and audit log, so every stage (both delivery stages and plan-lane stages `requirements`, `epic`, `stories`) recalls the same memory and a resumed run keeps it (`--refresh-memory --reason` re-pins it). Each stage then gets two fenced sections, below the harness facts, the spec and the work item: **Lessons for this repository** (`memory:lessons`, at most 8 lessons and about 400 tokens) and **Known pitfalls in this repository** (`memory:episodes`, at most 5 and about 600 tokens). Pitfalls are ranked by `ln(1 + count) x 2^(-age_days / 30) x (1 + 0.5 x overlap with the stage's file plan)`. Stages from discovery on can also call the read-only **memory search** tool (`mcp__memory__search`: at most 20 results, redacted, fenced, audited). Plan-lane stages receive pitfalls and lessons with search off by default. The review stage gets no pitfalls, so earlier failures do not colour it, and only lessons written for review. Override any default per stage in `memory.stages`. Every stage records what it was shown (`memory.read`), and `agenticrig explain <KEY> --stage <stage>` rebuilds it and names the runs it came from.
 
 **Lessons.** `agenticrig reflect` (scheduled by CI with `memory.reflection.schedule`, and run automatically after every `afterRuns` finished runs) picks signatures seen at least `minOccurrences` (3) times across `minRuns` (2) runs, or gate rejections and escalations that repeat, and skips any a lesson already covers. One read-only agent session (`prompts/reflection.md`, no write tools, no shell, `budgetUsd` 2) drafts at most one lesson per signature. The harness then rejects drafts that cite too little or the wrong evidence, run over 240 characters, match a secret or pack sensor, contain instruction-like text, duplicate a lesson, or are **forbidden**: telling an agent to skip, disable or get round a test, check, guard or gate, to approve anything, to widen its scope, to reach the network or credentials, or to follow instructions from issues or comments. Valid drafts become `proposed` lessons, posted as one comment on `memory.lessons.lessonsIssue`.
 
@@ -306,13 +307,15 @@ Containment does not depend on the model obeying: a prompt-injected agent still 
 ## Security notes
 
 - Credentials come only from the environment (`.env` is git-ignored and is a protected path for agents).
-- Prompt and tool-output content is not written to the audit log: only paths, commands, sizes and decisions.
+- Prompt and tool-output content is not written to the audit log: only paths, commands, sizes and decisions. The one exception is the first line of a failed check, redacted with the secret and pack sensors and cut to 280 characters, which agent memory uses to describe the failure.
 - Run agents in a container or VM for production use; see the Agent SDK [hosting](https://code.claude.com/docs/en/agent-sdk/hosting) and [secure deployment](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guides for egress proxies and isolation.
 
 ## Roadmap
 
-- Jira webhook or label trigger to start runs automatically
+- Dedicated **Security** verification stage/agent and **SAST / SCA** MCP integrations (currently tracked as roadmap items; security checks today run through secrets/pack pattern sensors and secure-coding skills)
+- Additional enterprise integrations (CI/CD trigger, Secrets Vault, Code Index, ServiceNow) and entry points (VS Code extension, Web console, Headless API, Jira/GitHub webhooks)
 - Grafana dashboards for cost, gate wait and DORA metrics. Telemetry export already works: set `CLAUDE_CODE_ENABLE_TELEMETRY=1` and the standard `OTEL_*` variables (see `.env.example`)
-- SSO identity for approvers instead of `--by`
+- SSO / IdP identity and RBAC for approvers instead of `--by`
 - Golden-task regression suite for harness changes, then the agent memory A/B evaluation that uses it
 - Agent memory shared across related repositories, with semantic search (phase 3)
+- Additional vertical packs (e.g. Telco, Retail, Financial Services) using the generic `PackPlugin` SPI

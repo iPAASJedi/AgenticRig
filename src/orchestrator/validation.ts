@@ -6,7 +6,7 @@ const firstLines = (s: string, n = 3) => s.split("\n").map((l) => l.trim()).filt
 
 /**
  * The validation report for one stage, as Markdown for a Jira comment: every check with its result,
- * and what failed on earlier attempts. Check details never contain matched secret or PHI values.
+ * and what failed on earlier attempts. Check details never contain matched secret or sensitive values.
  */
 export function validationReport(p: {
   stage: string; outcome: "passed" | "failed"; attempts: number; maxAttempts: number; results: SensorResult[]; history: FailedAttempt[]; runId: string;

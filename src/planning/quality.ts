@@ -14,7 +14,13 @@ export const VAGUE_TERMS = [
   "tbd", "tbc", "to be determined", "but not limited to", "approximately", "significant", "normally", "generally", "various",
 ];
 
-const MEASURABLE = /\d|\b(WCAG|HIPAA|CFR|OWASP|ASVS|ISO|IEC|SOC ?2|FHIR|HL7|TLS|NIST|PCI|GDPR|FIPS|AES)\b/i;
+const CORE_STANDARDS = ["WCAG", "OWASP", "ASVS", "ISO", "IEC", "SOC ?2", "TLS", "NIST", "PCI", "GDPR", "FIPS", "AES"];
+
+function measurableRegex(extraStandards: string[]): RegExp {
+  const escaped = extraStandards.filter(Boolean).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const all = [...CORE_STANDARDS, ...escaped];
+  return new RegExp(`\\d|\\b(${all.join("|")})\\b`, "i");
+}
 const ID = { functional: /^FR-\d+$/, "non-functional": /^NFR-\d+$/ } as const;
 
 function vagueIn(text: string, terms: string[]): string[] {
@@ -32,6 +38,7 @@ export function checkRequirements(out: RequirementsOutput | undefined, cfg: Plan
   if (!reqs.some((r) => r.type === "functional")) p.push("There are no functional requirements (FR-n).");
   if (!reqs.some((r) => r.type === "non-functional")) p.push("There are no non-functional requirements (NFR-n).");
   const seen = new Set<string>();
+  const measurable = measurableRegex(cfg.measurableStandards ?? []);
   for (const r of reqs) {
     const at = r.id || "(no id)";
     if (seen.has(r.id)) p.push(`${at}: duplicate id.`);
@@ -43,7 +50,7 @@ export function checkRequirements(out: RequirementsOutput | undefined, cfg: Plan
     const vague = vagueIn(`${r.statement} ${r.acceptance}`, terms(cfg));
     if (vague.length) p.push(`${at}: replace vague wording (${vague.join(", ")}) with something a tester can check.`);
     if (blank(r.acceptance)) p.push(`${at}: acceptance (fit criterion) is empty.`);
-    else if (r.type === "non-functional" && !MEASURABLE.test(r.acceptance)) p.push(`${at}: an NFR needs a measurable fit criterion: a number with a unit (e.g. "p95 under 300 ms") or a named standard (e.g. WCAG 2.2 AA). Got "${r.acceptance.slice(0, 80)}".`);
+    else if (r.type === "non-functional" && !measurable.test(r.acceptance)) p.push(`${at}: an NFR needs a measurable fit criterion: a number with a unit (e.g. "p95 under 300 ms") or a named standard (e.g. WCAG 2.2 AA). Got "${r.acceptance.slice(0, 80)}".`);
     if (blank(r.source)) p.push(`${at}: say where it came from (source).`);
   }
   const cats = new Set(reqs.filter((r) => r.type === "non-functional").map((r) => r.category.toLowerCase().trim()));
@@ -118,7 +125,7 @@ export function checkStories(out: StoriesOutput | undefined, reqs: Requirement[]
     titles.set(t, s.id);
     if (blank(s.asA) || blank(s.iWant) || blank(s.soThat)) p.push(`${at}: needs all three parts: as a <persona>, I want <capability>, so that <benefit>.`);
     else {
-      if (GENERIC_PERSONA.test(s.asA.trim())) p.push(`${at}: "${s.asA}" is too generic. Name the persona (e.g. "care coordinator", "returning patient").`);
+      if (GENERIC_PERSONA.test(s.asA.trim())) p.push(`${at}: "${s.asA}" is too generic. Name the persona (e.g. "operations analyst", "returning customer").`);
       if (s.soThat.trim().toLowerCase() === s.iWant.trim().toLowerCase()) p.push(`${at}: "so that" repeats "I want"; state the benefit (Valuable).`);
     }
     const acs = s.acceptanceCriteria ?? [];

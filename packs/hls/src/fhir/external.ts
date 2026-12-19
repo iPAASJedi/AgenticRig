@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FhirIssue } from "./validate.js";
@@ -53,15 +53,20 @@ export interface JarOptions { jar: string; igs?: string[]; tx?: string; cwd: str
  * structure, cardinality, terminology bindings, invariants and profiles. Needs Java 11+.
  */
 export function validateWithJar(files: string[], o: JarOptions): FhirIssue[] {
-  if (!existsSync(o.jar)) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: o.jar, diagnostics: "Validator jar not found. Run scripts/install-fhir-validator.sh or unset FHIR_VALIDATOR_JAR." }];
-  const outFile = join(mkdtempSync(join(tmpdir(), "fhirval-")), "outcome.json");
-  const args = ["-jar", o.jar, ...files, "-version", "4.0.1", "-output", outFile, ...(o.igs ?? []).flatMap((ig) => ["-ig", ig]), ...(o.tx ? ["-tx", o.tx] : [])];
-  const r = spawnSync("java", args, { cwd: o.cwd, encoding: "utf8", timeout: (o.timeoutSec ?? 600) * 1000, maxBuffer: 50 * 1024 * 1024 });
-  if (r.error) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: "java", diagnostics: `Could not run the validator: ${r.error.message}. Is Java 11+ installed?` }];
-  if (!existsSync(outFile)) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: "validator", diagnostics: `Validator produced no output (exit ${r.status}): ${(r.stderr || r.stdout).slice(-1500)}` }];
-  const out = JSON.parse(readFileSync(outFile, "utf8")) as OO & { entry?: Entry[] };
-  if (out.resourceType === "OperationOutcome") return outcomeErrors(out, files.length === 1 ? files[0] : "", "FHIR-VAL-JAR");
-  // Several files: a Bundle of OperationOutcomes, each tagged with the file it describes.
-  const fileOf = (e: Entry, i: number) => e.resource?.extension?.find((x) => x.url?.endsWith("operationoutcome-file"))?.valueString ?? files[i] ?? "";
-  return (out.entry ?? []).flatMap((e, i) => outcomeErrors(e.resource ?? {}, fileOf(e, i), "FHIR-VAL-JAR"));
+  if (!existsSync(o.jar)) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: o.jar, diagnostics: "Validator jar not found. Run packs/hls/scripts/install-fhir-validator.sh or unset FHIR_VALIDATOR_JAR." }];
+  const tmpDir = mkdtempSync(join(tmpdir(), "fhirval-"));
+  const outFile = join(tmpDir, "outcome.json");
+  try {
+    const args = ["-jar", o.jar, ...files, "-version", "4.0.1", "-output", outFile, ...(o.igs ?? []).flatMap((ig) => ["-ig", ig]), ...(o.tx ? ["-tx", o.tx] : [])];
+    const r = spawnSync("java", args, { cwd: o.cwd, encoding: "utf8", timeout: (o.timeoutSec ?? 600) * 1000, maxBuffer: 50 * 1024 * 1024 });
+    if (r.error) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: "java", diagnostics: `Could not run the validator: ${r.error.message}. Is Java 11+ installed?` }];
+    if (!existsSync(outFile)) return [{ severity: "error", code: "exception", rule: "FHIR-VAL-JAR", expression: "validator", diagnostics: `Validator produced no output (exit ${r.status}): ${(r.stderr || r.stdout).slice(-1500)}` }];
+    const out = JSON.parse(readFileSync(outFile, "utf8")) as OO & { entry?: Entry[] };
+    if (out.resourceType === "OperationOutcome") return outcomeErrors(out, files.length === 1 ? files[0] : "", "FHIR-VAL-JAR");
+    // Several files: a Bundle of OperationOutcomes, each tagged with the file it describes.
+    const fileOf = (e: Entry, i: number) => e.resource?.extension?.find((x) => x.url?.endsWith("operationoutcome-file"))?.valueString ?? files[i] ?? "";
+    return (out.entry ?? []).flatMap((e, i) => outcomeErrors(e.resource ?? {}, fileOf(e, i), "FHIR-VAL-JAR"));
+  } finally {
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
 }

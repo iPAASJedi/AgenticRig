@@ -19,7 +19,7 @@ const withPacks = (packs: string, extra = "") => {
   writeFileSync(join(dir, "agenticrig.config.yaml"), base.replace(/packs:\n(.|\n)*$/, `packs:\n${packs}\n${extra}`));
   return loadConfig(join(dir, "agenticrig.config.yaml"));
 };
-const lc = withPacks("  - packs/core\n  - packs/hls");
+const lc = await withPacks("  - packs/core\n  - packs/hls");
 
 test("every pack skill is a valid SKILL.md whose name matches its folder", () => {
   for (const pack of ["core", "hls"]) {
@@ -35,34 +35,35 @@ test("every pack skill is a valid SKILL.md whose name matches its folder", () =>
   assert.equal(lc.skills.length, 17);
 });
 
-test("every stage, delivery and planning, gets core skills; the HLS pack adds phi-handling everywhere", () => {
+test("every stage, delivery and planning, gets core skills; the HLS pack adds phi-handling everywhere", async () => {
   for (const st of [...StageId.options, ...PlanStageId.options]) {
     const names = skillsFor(lc, st).map((s) => s.qualified);
     assert.ok(names.some((n) => n.startsWith("agenticrig-core:")), `${st} has no core skill`);
     assert.ok(names.includes("agenticrig-hls:phi-handling"), `${st} lacks phi-handling`);
   }
-  assert.deepEqual(skillsFor(withPacks("  - packs/core"), "design").map((s) => s.name), ["solution-design", "adr-writing", "secure-coding"]);
+  assert.deepEqual(skillsFor(await withPacks("  - packs/core"), "design").map((s) => s.name), ["solution-design", "adr-writing", "secure-coding"]);
 });
 
-test("skills a role prompt tells the agent to load are enabled for that stage", () => {
+test("skills a role prompt tells the agent to load are enabled for that stage", async () => {
   const known = new Set(lc.skills.map((s) => s.name));
   const prompts: [string, string][] = [
     ...lc.config.stages.map((s): [string, string] => [s.id, s.prompt]),
     ...Object.entries(lc.config.planning.prompts),
   ];
+  const coreOnly = await withPacks("  - packs/core");
   for (const [stage, path] of prompts) {
     const named = [...readFileSync(`${HARNESS_ROOT}${path}`, "utf8").matchAll(/`([a-z0-9-]+)`/g)].map((m) => m[1]).filter((n) => known.has(n));
     assert.ok(named.length, `${path} names no skill`);
-    const enabled = skillsFor(withPacks("  - packs/core"), stage).map((s) => s.name);
+    const enabled = skillsFor(coreOnly, stage).map((s) => s.name);
     for (const n of named) assert.ok(enabled.includes(n), `${path} names "${n}" but stage ${stage} does not enable it`);
   }
 });
 
-test("an unknown skill fails at load time", () => {
+test("an unknown skill fails at load time", async () => {
   const dir = mkdtempSync(join(tmpdir(), "skills-"));
   const cfg = readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace("    prompt: prompts/release.md\n", "    prompt: prompts/release.md\n    skills: [release-runbok]\n");
   writeFileSync(join(dir, "agenticrig.config.yaml"), cfg);
-  assert.throws(() => loadConfig(join(dir, "agenticrig.config.yaml")), /Unknown skill "release-runbok" \(stage release\)/);
+  await assert.rejects(() => loadConfig(join(dir, "agenticrig.config.yaml")), /Unknown skill "release-runbok" \(stage release\)/);
 });
 
 test("guard: only the stage's skills, by their full name", () => {

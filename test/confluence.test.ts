@@ -25,7 +25,7 @@ function config() {
   const dir = mkdtempSync(join(tmpdir(), "conf-"));
   const cfg = readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n")
     + "\nconfluence:\n  enabled: true\n  spaceKey: MyHealthAp\n";
-  writeFileSync(join(dir, "agenticrig.config.yaml"), cfg.replace("baseUrl: https://agenticjedi1.atlassian.net", `baseUrl: ${SITE}`));
+  writeFileSync(join(dir, "agenticrig.config.yaml"), cfg.replace(/baseUrl:\s*\S+/, `baseUrl: ${SITE}`));
   return loadConfig(join(dir, "agenticrig.config.yaml"));
 }
 
@@ -90,7 +90,7 @@ test("Markdown for pages: links, quotes, deep headings and rules become ADF", ()
 });
 
 test("plan lane: epic page under the space home, stories page under it, a page per story, all linked from Jira", async () => {
-  const lc = config();
+  const lc = await config();
   const site = fakeSite();
   const repo = tempRepo();
   const log: string[] = [];
@@ -121,7 +121,7 @@ test("plan lane: epic page under the space home, stories page under it, a page p
 });
 
 test("delivery reuses the story page planning made, and puts the design under it", async () => {
-  const lc = config();
+  const lc = await config();
   const site = fakeSite();
   const dir = mkdtempSync(join(tmpdir(), "conf-ev-"));
   const deps = { client: site.confluence, jira: site.jira, jiraBaseUrl: SITE, dryRun: false, sensors: [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)], audit: new AuditLog(join(dir, "a.jsonl")), runId: "R1", evidenceDir: dir, log: () => {} };
@@ -137,7 +137,7 @@ test("delivery reuses the story page planning made, and puts the design under it
 });
 
 test("pages are screened, and a Confluence failure never stops the run", async () => {
-  const lc = config();
+  const lc = await config();
   const site = fakeSite();
   const dir = mkdtempSync(join(tmpdir(), "conf-ev-"));
   const log: string[] = [];
@@ -153,7 +153,7 @@ test("pages are screened, and a Confluence failure never stops the run", async (
 });
 
 test("delivery dry run previews the story and design pages, with status lines that follow the gates", async () => {
-  const lc = config();
+  const lc = await config();
   const repo = tempRepo();
   mkdirSync(join(repo, "docs/adr"), { recursive: true });
   const s = await new Orchestrator(lc, { runner: new DryRunRunner("PLN-20"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("PLN-20");
@@ -168,7 +168,7 @@ test("delivery dry run previews the story and design pages, with status lines th
 
 test("an approval shows in Jira and Confluence at once, and the next run continues past the gate", async () => {
   const { FileGate } = await import("../src/gates/gates.js");
-  const lc = config();
+  const lc = await config();
   const repo = tempRepo();
   const gate = () => new FileGate(runDir(repo, "PLN-30"));
   let s = await new Orchestrator(lc, { runner: new DryRunRunner("PLN-30"), gate: gate(), repo, dryRun: true, log: () => {} }).run("PLN-30");
@@ -189,7 +189,7 @@ test("an approval shows in Jira and Confluence at once, and the next run continu
 });
 
 test("discovery and every ADR get their own pages: discovery under the story, ADRs under the design, all linked from the story", async () => {
-  const lc = config();
+  const lc = await config();
   const repo = tempRepo();
   await new Orchestrator(lc, { runner: new DryRunRunner("PLN-40"), gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("PLN-40");
   mkdirSync(join(repo, "docs/adr"), { recursive: true });

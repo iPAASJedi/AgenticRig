@@ -15,7 +15,7 @@ At the design path in your task, with these sections in this order, readable in 
 
 1. **Context and constraints**: the problem in two or three sentences; the conventions, preserved rules, non-functional requirements and pack rules that shape the design.
 2. **Approach**: the design and why this shape; then **alternatives considered**, one line each on why rejected.
-3. **Components and contracts**: modules and responsibilities; interfaces with signatures; API contracts (OpenAPI for HTTP, resources and profiles for FHIR, schemas for events); data changes with migration order and reversal. Name what the test stage will call: it writes tests against these before any code exists.
+3. **Components and contracts**: modules and responsibilities; interfaces with signatures; API contracts (OpenAPI for HTTP, domain schemas/profiles from active packs, schemas for events); data changes with migration order and reversal. Name what the test stage will call: it writes tests against these before any code exists.
 4. **Acceptance criteria trace**: one row per AC id: design element, files, test approach. Every AC in the spec appears.
 5. **Quality attributes**: how each applicable NFR and pack rule is met; always security and privacy, failure modes and error handling, observability.
 6. **File plan**: every path or glob the build stage may create, modify or delete, with change type, reason and AC ids. It lists exactly the entries of `filePlan`.

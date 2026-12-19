@@ -12,7 +12,7 @@ description: Elicit and write verifiable functional and non-functional requireme
 | Stakeholders and actors: who uses, operates, pays for, supports, audits | Every functional requirement serves one of them |
 | Business rules: eligibility, limits, timing, calculations | State each once, in the requirement that enforces it |
 | Data: created, read, changed, retained, deleted; its classification (personal, health, financial) | Drives privacy, security and retention requirements |
-| External interfaces and standards (FHIR R4, HL7 v2, X12, OAuth) | Interoperability requirements and contracts |
+| External interfaces and standards (OpenAPI, AsyncAPI, OAuth 2.0, vertical standards from active packs) | Interoperability requirements and contracts |
 | Constraints: regulation, existing architecture and behaviour, dates | Constraints are requirements too |
 
 ## Functional requirements: EARS
@@ -37,10 +37,10 @@ Every NFR has a measure a tester can apply:
 | Availability | 99.9% per calendar month, measured by the synthetic check |
 | Security | OWASP ASVS 4.0 level 2 for V2-V4; 0 high findings |
 | Privacy | Only opted-in channels stored; deleted within 30 days of opt-out |
-| Compliance | Audit record of every change kept 6 years (45 CFR 164.316(b)(2)) |
+| Compliance | Audit record of every change kept for the policy retention window (e.g. 6 years, SOC 2 / ISO 27001) |
 | Accessibility | WCAG 2.2 AA with 0 failures |
 | Observability | 100% of changes logged and visible within 60 s, without personal data |
-| Interoperability | Resources pass FHIR R4 validation with 0 errors |
+| Interoperability | Payloads pass the agreed API schema (e.g. OpenAPI 3.1 or pack standard) with 0 errors |
 
 Other categories: reliability, scalability, usability, maintainability, data-retention. If a required category does not apply, write the NFR that says so and how that was confirmed.
 

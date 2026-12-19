@@ -4,9 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { duplicateKeys, errorsOnly, newIssues, validateFhirText } from "../src/fhir/validate.js";
-import { outcomeErrors, validateWithServer } from "../src/fhir/external.js";
-import { R4_RESOURCE_TYPES } from "../src/fhir/r4.js";
+import { duplicateKeys, errorsOnly, newIssues, validateFhirText } from "../packs/hls/src/fhir/validate.js";
+import { outcomeErrors, validateWithServer } from "../packs/hls/src/fhir/external.js";
+import { R4_RESOURCE_TYPES } from "../packs/hls/src/fhir/r4.js";
 import { evaluateToolCall, type StagePolicy } from "../src/guards/policy.js";
 import { SECRET_SENSOR } from "../src/sensors/patterns.js";
 import { loadConfig, allContentValidators } from "../src/config/load.js";
@@ -87,12 +87,12 @@ test("newIssues counts only errors a change adds", () => {
 const dir = mkdtempSync(join(tmpdir(), "fhir-"));
 const base = readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8");
 writeFileSync(join(dir, "agenticrig.config.yaml"), base.replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n"));
-const lc = loadConfig(join(dir, "agenticrig.config.yaml"));
+const lc = await loadConfig(join(dir, "agenticrig.config.yaml"));
 const hls = lc.packs.find((p) => p.name === "hls")!;
 
 test("HLS pack enables the FHIR validator, adds the fhir-r4 sensor to test and build, and raises FHIR work to medium", () => {
-  assert.deepEqual(allContentValidators(lc), ["fhir-r4"]);
-  assert.equal(lc.config.sensors["fhir-r4"]?.type, "builtin");
+  assert.deepEqual(allContentValidators(lc).map((v) => v.id), ["fhir-r4"]);
+  assert.equal(lc.config.sensors["fhir-r4"]?.type, "pack");
   for (const id of ["test", "build"]) assert.ok(lc.config.stages.find((s) => s.id === id)!.sensors.includes("fhir-r4"), id);
   assert.ok(!lc.config.stages.find((s) => s.id === "design")!.sensors.includes("fhir-r4"));
   const item = { key: "X-1", summary: "Expose Observation search as FHIR R4", description: "", issueType: "Story", labels: [], components: [], status: "To Do" };
@@ -123,8 +123,8 @@ test("guard blocks a write that adds FHIR errors, allows valid writes and edits 
 
 test("fhir-r4 sensor fails on changed invalid FHIR files and passes once fixed", async () => {
   const repo = tempRepo();
-  const ctx = { cwd: repo, issueKey: "X-1", baseRef: "HEAD", allowedScope: ["**"], packSensors: [], stageScope: ["**"], stageSnapshot: snapshot(repo, "HEAD") };
-  const def = { type: "builtin" as const, name: "fhir-r4" as const };
+  const ctx = { cwd: repo, issueKey: "X-1", baseRef: "HEAD", allowedScope: ["**"], packSensors: [], packSensorRunners: lc.packSensors, stageScope: ["**"], stageSnapshot: snapshot(repo, "HEAD") };
+  const def = { type: "pack" as const, name: "fhir-r4", options: {} };
   assert.equal((await runSensor("fhir-r4", def, ctx)).ok, true, "nothing changed");
   mkdirSync(join(repo, "test/fixtures"), { recursive: true });
   writeFileSync(join(repo, "test/fixtures/bundle.json"), fixture("bundle-invalid.json"));
@@ -140,8 +140,8 @@ test("fhir-r4 sensor judges only new problems in files that existed at the base 
   writeFileSync(join(repo, "legacy.json"), '{"resourceType":"Patient","gender":"M"}');
   execFileSync("git", ["add", "-A"], { cwd: repo });
   execFileSync("git", ["commit", "-qm", "legacy"], { cwd: repo });
-  const ctx = { cwd: repo, issueKey: "X-1", baseRef: "HEAD", allowedScope: ["**"], packSensors: [], stageScope: ["**"], stageSnapshot: snapshot(repo, "HEAD") };
-  const def = { type: "builtin" as const, name: "fhir-r4" as const };
+  const ctx = { cwd: repo, issueKey: "X-1", baseRef: "HEAD", allowedScope: ["**"], packSensors: [], packSensorRunners: lc.packSensors, stageScope: ["**"], stageSnapshot: snapshot(repo, "HEAD") };
+  const def = { type: "pack" as const, name: "fhir-r4", options: {} };
   writeFileSync(join(repo, "legacy.json"), '{"resourceType":"Patient","gender":"M","active":true}');
   assert.equal((await runSensor("fhir-r4", def, ctx)).ok, true);
   writeFileSync(join(repo, "legacy.json"), '{"resourceType":"Patient","gender":"M","active":1}');
@@ -175,15 +175,15 @@ test("$validate: posts Parameters to the type or instance URL and reads the Oper
   assert.equal(outcomeErrors({ issue: [{ severity: "warning", code: "x" }, { severity: "fatal", code: "y" }] }, "f", "R").length, 1);
 });
 
-test("validate-fhir --json prints an OperationOutcome that passes its own checks", () => {
-  const out = execFileSync(process.execPath, ["--import", "tsx", join(HARNESS_ROOT, "src/cli.ts"), "validate-fhir", join(FIX, "patient-valid.json"), "--json"], { cwd: HARNESS_ROOT, encoding: "utf8" });
+test("pack hls validate-fhir --json prints an OperationOutcome that passes its own checks", () => {
+  const out = execFileSync(process.execPath, ["--import", "tsx", join(HARNESS_ROOT, "src/cli.ts"), "pack", "hls", "validate-fhir", join(FIX, "patient-valid.json"), "--json"], { cwd: HARNESS_ROOT, encoding: "utf8" });
   const oo = JSON.parse(out);
   assert.equal(oo.resourceType, "OperationOutcome");
   assert.equal(oo.issue[0].severity, "information");
   assert.deepEqual(validateFhirText(out, "oo.json"), []);
   let failed = "";
   try {
-    execFileSync(process.execPath, ["--import", "tsx", join(HARNESS_ROOT, "src/cli.ts"), "validate-fhir", join(FIX, "bundle-invalid.json"), "--json"], { cwd: HARNESS_ROOT, encoding: "utf8" });
+    execFileSync(process.execPath, ["--import", "tsx", join(HARNESS_ROOT, "src/cli.ts"), "pack", "hls", "validate-fhir", join(FIX, "bundle-invalid.json"), "--json"], { cwd: HARNESS_ROOT, encoding: "utf8" });
   } catch (e) {
     failed = (e as { stdout: string }).stdout;
   }
@@ -193,7 +193,7 @@ test("validate-fhir --json prints an OperationOutcome that passes its own checks
 });
 
 test("official validator: passes R4, IGs and terminology server, and reads single and multi-file output", async () => {
-  const { validateWithJar } = await import("../src/fhir/external.js");
+  const { validateWithJar } = await import("../packs/hls/src/fhir/external.js");
   // A stand-in for `java` that records its arguments and writes what the HL7 validator writes to -output.
   const bin = mkdtempSync(join(tmpdir(), "fakejava-"));
   const jar = join(bin, "validator_cli.jar");

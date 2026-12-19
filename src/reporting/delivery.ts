@@ -10,7 +10,10 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ReportingConfig, StageId } from "../config/schema.js";
+import { denialCategory } from "../guards/policy.js";
 import type { RunState } from "../orchestrator/state.js";
+
+export { denialCategory };
 
 export interface AuditRecordLite { type: string; runId: string; at: string; stage?: string; gate?: string; status?: string; by?: string; attempt?: number; [k: string]: unknown }
 
@@ -57,6 +60,8 @@ export interface GuardrailInputs {
   protectedPaths: number;
   /** Pattern sensors from packs; they run together as the "pack-patterns" check. */
   patternSensors: string[];
+  /** Structural pre-write validators contributed by enabled packs. */
+  contentValidators?: { id: string; label: string; category: string; description: string }[];
   runtime: RuntimeGuardrail[];
   auditChain: { ok: boolean; records: number };
   releaseNotes?: string;
@@ -238,19 +243,6 @@ export function buildDeliveryReport(inp: ReportInput): DeliveryReport {
   };
 }
 
-/** Which kind of guard decision a denial was, from its reason. */
-export function denialCategory(reason: string): string {
-  if (/Skill .*not enabled|full skill name/i.test(reason)) return "skill allow-list";
-  if (/tests are owned by the test stage/i.test(reason)) return "test ownership";
-  if (/agent guidance and pipeline configuration/i.test(reason)) return "read-only guidance";
-  if (/protected path|outside the repository|leaves the repository/i.test(reason)) return "protected or outside paths";
-  if (/write scope|is read-only/i.test(reason)) return "write scope";
-  if (/Write blocked before it happened/i.test(reason)) return "sensitive content in a write";
-  if (/valid FHIR/i.test(reason)) return "FHIR validation on write";
-  if (/allow-list|shell commands|Command substitution|blocked by harness policy/i.test(reason)) return "command allow-list";
-  return "other";
-}
-
 /** Sections in release notes, by heading (numbering dropped). */
 export function noteSections(md: string): { title: string; body: string }[] {
   const out: { title: string; body: string }[] = [];
@@ -276,9 +268,13 @@ function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows:
       checks.set(x.name, c);
     }
   }
-  const denials = of("tool.pre").filter((r) => r.allowed === false).map((r) => String(r.reason ?? ""));
+  const denialRecs = of("tool.pre").filter((r) => r.allowed === false);
   const byCat = new Map<string, number>();
-  for (const d of denials) byCat.set(denialCategory(d), (byCat.get(denialCategory(d)) ?? 0) + 1);
+  for (const r of denialRecs) {
+    const c = denialCategory(String(r.reason ?? ""), typeof r.category === "string" ? r.category : undefined);
+    byCat.set(c, (byCat.get(c) ?? 0) + 1);
+  }
+  const denials = denialRecs.map((r) => String(r.reason ?? ""));
   const cat = (...names: string[]) => names.reduce((n, k) => n + (byCat.get(k) ?? 0), 0);
   const runs = (n: number) => `${n} run${n === 1 ? "" : "s"}`;
   const checkResult = (name: string, extraBlocks = 0): string => {
@@ -305,8 +301,11 @@ function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows:
   const killed = audit.some((r) => r.type === "run.killed");
   const categories = [...byCat].map(([k, n]) => `${k} ${n}`).join(", ");
 
+  const validators = g.contentValidators ?? [];
+  const validatorById = new Map(validators.map((v) => [v.id, v]));
+
   const delivery: GuardrailRow[] = [
-    { name: "Input screening", result: inputResult, how: `Secrets and patient-data patterns checked in the issue text and comments before any model call (mode: ${g.inputScreening})` },
+    { name: "Input screening", result: inputResult, how: `Secrets and pack sensitive-data patterns checked in the issue text and comments before any model call (mode: ${g.inputScreening})` },
     { name: "Prompt-injection signals", result: signals.length ? `${signals.length} signal(s)${g.raiseRiskOnInjectionSignals ? "; run raised to high risk" : ""}` : "None found", how: "Instruction-like text in Jira content raises the run to high risk so every gate applies" },
     { name: "Risk tier and human gates", result: `${s.tier}: gates ${g.gatesForTier.join(", ") || "none"}`, how: s.tierReasons.join("; ") || "Default tier" },
     { name: "Untrusted content fenced", result: `Jira text fenced as data in every prompt${jiraReads ? `; ${jiraReads} Jira read(s) fenced and redacted` : ""}`, how: "Content written by people is marked as data, never instructions" },
@@ -314,14 +313,14 @@ function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows:
     { name: "Write scope, read-only guidance, protected paths", result: `${cat("write scope", "read-only guidance", "protected or outside paths")} write(s) blocked; drift check: ${checkResult("drift")}`, how: `Each stage writes only its own files; ${g.readOnlyPaths} read-only and ${g.protectedPaths} protected path patterns` },
     { name: "Skills allow-list", result: `${skills.size} skill(s) used${cat("skill allow-list") ? `; ${cat("skill allow-list")} refused` : ""}`, how: "Each stage may load only the skills configured for it" },
     { name: "Secrets check", result: checkResult("secrets"), how: "Scans every changed file for keys, tokens and passwords" },
-    { name: "Pack content patterns (e.g. HIPAA)", result: g.patternSensors.length ? checkResult("pack-patterns", cat("sensitive content in a write")) : "Not enabled: no pack adds pattern sensors", how: g.patternSensors.length ? `Checked in every changed file and before every write: ${g.patternSensors.join(", ")}` : "Enable a compliance pack (e.g. packs/hls) to add them" },
-    { name: "FHIR R4 validation", result: checkResult("fhir-r4", cat("FHIR validation on write")), how: "FHIR JSON is validated before it is written and after each stage" },
+    { name: "Pack content patterns", result: g.patternSensors.length ? checkResult("pack-patterns", cat("sensitive content in a write")) : "Not enabled: no pack adds pattern sensors", how: g.patternSensors.length ? `Checked in every changed file and before every write: ${g.patternSensors.join(", ")}` : "Enable a vertical compliance pack to add domain pattern sensors" },
+    ...validators.map((v) => ({ name: v.label, result: checkResult(v.id, cat(v.category)), how: v.description })),
     { name: "Tests first, owned by the test stage", result: `Red before code: ${checkResult("tests-red")}. Green after: ${checkResult("tests-green")}${cat("test ownership") ? `. ${cat("test ownership")} attempt(s) to change tests from the build stage blocked` : ""}`, how: "Tests fail before the code exists; the build stage cannot change them" },
     { name: "Design contract", result: checkResult("design-contract"), how: "The design's file plan stays inside agreed paths and covers the spec's criteria" },
     { name: "Independent review", result: `Review ${s.stages.review?.status ?? "not run"}; ${s.criteria.filter((c) => c.covered).length} of ${s.criteria.length} criteria covered by passing tests`, how: "A separate agent with read-only tools checks the change against the spec" },
     { name: "Separation of duties", result: separated ? `Held: approvals by ${approvers.join(", ") || "nobody yet"}; run started by ${s.requestedBy}` : `Not held: ${s.requestedBy} approved a gate of a run they started`, how: "Whoever starts a high-risk run cannot approve its gates" },
     { name: "Harness-only actions", result: `${s.commit ? `Commit ${s.commit.slice(0, 7)}` : "No commit"}${s.pullRequestUrl ? ", pull request" : ""}, Jira and Confluence updates made by the harness after checks`, how: "Agents have no tools to commit, push, or write to Jira or Confluence" },
-    { name: "Outbound screening and redaction", result: `${pages} Confluence update(s), ${blockedPages} blocked; ${of("jira.validation-comment").length} Jira report(s) redacted`, how: "Pages and comments are screened for secrets and patient data before they leave the harness" },
+    { name: "Outbound screening and redaction", result: `${pages} Confluence update(s), ${blockedPages} blocked; ${of("jira.validation-comment").length} Jira report(s) redacted`, how: "Pages, comments and pull requests are screened for secrets and sensitive data before they leave the harness" },
     { name: "Budget and kill switch", result: `$${s.costUsd.toFixed(2)} of $${inp.runBudgetUsd.toFixed(2)}; kill switch ${killed ? "used" : "not used"}`, how: "The run stops when the budget is spent or a KILL file appears" },
     ...(g.memory ? [{
       name: "Agent memory",
@@ -342,7 +341,9 @@ function guardrailSections(inp: ReportInput, audit: AuditRecordLite[], gateRows:
         const m = c.match(/^release-notes:(.+)$/);
         if (m) return noteHas(m[1]) ? `Release notes have a ${m[1]} section` : `Missing: no ${m[1]} section in the release notes`;
         const name = sensorFor(c);
-        const res = checkResult(name, name === "pack-patterns" ? cat("sensitive content in a write") : name === "fhir-r4" ? cat("FHIR validation on write") : 0);
+        const val = validatorById.get(name);
+        const extra = name === "pack-patterns" ? cat("sensitive content in a write") : val ? cat(val.category) : 0;
+        const res = checkResult(name, extra);
         return `${c}: ${res}`;
       }).join("; ");
     }

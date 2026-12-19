@@ -22,6 +22,11 @@ import { currentUser } from "../util/exec.js";
 import { publishPlan, publishPlanPayloads } from "./publish.js";
 import type { ConfluenceClient } from "../integrations/confluence/client.js";
 import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
+import { captureEpisodes, cleanDetail, errorCode } from "../memory/recorder.js";
+import { memorySection, stageMemory, takeSnapshot } from "../memory/retrieve.js";
+import { MEMORY_SEARCH_TOOL, memoryMcpServer } from "../memory/mcp.js";
+import { memoryIsOff, MemoryStore } from "../memory/store.js";
+import { expireDue } from "../memory/lessons.js";
 import { checkEpic, checkRequirements, checkStories } from "./quality.js";
 import { epicMarkdown, requirementsMarkdown, requirementsTraceCsv, storiesMarkdown, storyMarkdown } from "./render.js";
 import { GATE_AFTER, PLAN_STAGES, loadPlan, planDir, planDocs, savePlan, type PlanGateId, type PlanState } from "./state.js";
@@ -38,6 +43,8 @@ export interface PlannerDeps {
   log: (msg: string) => void;
   /** Confluence client; pages are published only when config.confluence.enabled. */
   confluence?: ConfluenceClient;
+  /** Re-pin the plan's memory snapshot (--refresh-memory); otherwise a resumed plan keeps the one it started with. */
+  refreshMemory?: string;
 }
 
 const DESCRIPTIONS: Record<PlanStageId, string> = {
@@ -154,6 +161,61 @@ export class Planner {
     return [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)];
   }
 
+  /** Pack names with their plugin versions, so episodes can be judged stale after a pack upgrade. */
+  private packVersions(): string[] {
+    return this.lc.packPaths.map((dir, i) => {
+      let v = "0";
+      try { v = (JSON.parse(readFileSync(join(dir, ".claude-plugin", "plugin.json"), "utf8")) as { version?: string }).version ?? "0"; } catch { /* no plugin.json */ }
+      return `${this.lc.packs[i]?.name ?? dir.split("/").pop()}@${v}`;
+    });
+  }
+
+  /** Memory is shown to planning agents when enabled, not switched off, and the plan has a snapshot. */
+  private memoryOn(s: PlanState): boolean {
+    return this.cfg.memory.enabled && !memoryIsOff(this.d.repo) && !!s.memory?.snapshot;
+  }
+
+  /** Capture episodes from the plan's audit records (e.g. recurring requirement/INVEST quality failures, gate rejections). */
+  private remember(s: PlanState): void {
+    if (!this.cfg.memory.record || !this.audit) return;
+    try {
+      captureEpisodes(this.d.repo, join(planDir(this.d.repo, s.epicKey), "audit.jsonl"), {
+        issueKey: s.epicKey,
+        runId: s.planId,
+        tier: s.tier,
+        packs: this.packVersions(),
+        requestedBy: s.requestedBy,
+        gateStage: { requirements: "requirements", epic: "epic", backlog: "stories" },
+        cursorKey: `plan:${s.epicKey}`,
+      }, this.cfg.memory, this.inputSensors(), (id) => this.audit.write({ type: "memory.write", runId: s.planId, id }));
+    } catch (e) {
+      try { this.audit.write({ type: "memory.capture_failed", runId: s.planId, error: String(e).slice(0, 300) }); } catch { /* evidence dir gone */ }
+    }
+  }
+
+  /** At plan start: apply retention, expire lessons, and pin the memory snapshot. */
+  private memoryStart(s: PlanState): void {
+    const m = this.cfg.memory;
+    if (!m.record && !m.enabled) return;
+    try {
+      const removed = new MemoryStore(this.d.repo).applyRetention();
+      if (removed.length) this.audit.write({ type: "memory.retention", runId: s.planId, removed });
+      if (!m.enabled) return;
+      const expired = expireDue(this.d.repo);
+      if (expired.length) this.d.log(`  Memory: lesson(s) expired, no longer shown: ${expired.join(", ")}`);
+      if (memoryIsOff(this.d.repo)) { this.d.log("  Memory is switched off (agenticrig memory on to resume): nothing is shown to agents."); return; }
+      if (!s.memory?.snapshot || this.d.refreshMemory) {
+        const snap = takeSnapshot(this.d.repo, m, s.memory?.snapshot ? this.d.refreshMemory : undefined);
+        s.memory = { snapshot: snap, snapshots: [...(s.memory?.snapshots ?? []), ...(s.memory?.snapshot ? [s.memory.snapshot] : [])] };
+        this.audit.write({ type: "memory.snapshot", runId: s.planId, ...snap });
+        this.d.log(`  Memory: snapshot ${snap.indexHash.slice(0, 12)}, ${snap.lessons.length} active lesson(s)${snap.reason ? ` (refreshed: ${snap.reason})` : ""}`);
+      }
+    } catch (e) {
+      this.audit.write({ type: "memory.start_failed", runId: s.planId, error: String(e).slice(0, 300) });
+      this.d.log(`  (Memory not available for this plan: ${e instanceof Error ? e.message : e})`);
+    }
+  }
+
   /** Same input guardrail as delivery: nothing reaches a model, or Jira, until the epic and brief are screened. */
   private async screen(s: PlanState, item: WorkItem, brief: string): Promise<boolean> {
     const g = this.cfg.guardrails;
@@ -162,6 +224,7 @@ export class Planner {
       ...(item.comments ?? []).map((c) => ({ source: `jira:${item.key}#comment-${c.id}`, text: c.text })),
       ...(brief ? [{ source: `brief:${s.brief}`, text: brief }] : [])];
     const f = screenInputs(inputs, this.inputSensors());
+    this.audit.write({ type: "input.screened", runId: s.planId, mode: g.inputScreening, sources: inputs.length, hits: f.hits.length, signals: f.signals.length });
     if (f.signals.length) {
       this.audit.write({ type: "input.injection-signals", runId: s.planId, signals: f.signals });
       const reason = `input contains instruction-like text (${describeSignals(f.signals)}); every gate applies`;
@@ -189,7 +252,7 @@ export class Planner {
     };
   }
 
-  private prompt(stage: PlanStageId, item: WorkItem, s: PlanState, children: { key: string; summary: string }[], brief: string): string {
+  private prompt(stage: PlanStageId, item: WorkItem, s: PlanState, children: { key: string; summary: string }[], brief: string, memory = ""): string {
     const p = this.cfg.planning;
     const o = s.outputs;
     const lines = [
@@ -209,8 +272,11 @@ export class Planner {
       stage === "stories" ? `- Story point scale: ${p.storyPointScale.join(", ")}; split anything above ${p.maxStoryPoints}. At most ${p.maxCriteriaPerStory} acceptance criteria per story.` : "",
       stage === "stories" ? "- Name the persona; Given/When/Then all filled in; dependencies acyclic; every must/should requirement and every NFR covered by a story." : "",
       "- You can only read. Return everything in the structured output; the harness writes the documents and Jira issues after human approval.",
-      "- Never put real personal or patient data in any field. Use synthetic examples.",
-      "", ...skillsSection(skillsFor(this.lc, stage)),
+      "- Never put real personal, customer or regulated data in any field. Use synthetic examples.",
+      "",
+      // Memory sits below the harness rules, epic and brief: it can inform, never overrule.
+      ...(memory ? [memory] : []),
+      ...skillsSection(skillsFor(this.lc, stage)),
       o.requirements && stage !== "requirements" ? `\n## Approved requirements (JSON)\n${JSON.stringify(o.requirements.requirements)}` : "",
       o.epic && stage === "stories" ? `\n## Approved epic (JSON)\n${JSON.stringify(o.epic)}` : "",
     ];
@@ -219,7 +285,7 @@ export class Planner {
     return lines.filter((l, i, arr) => l !== "" || arr[i - 1] !== "").join("\n");
   }
 
-  /** Quality checks plus secret and pack pattern scans (e.g. PHI) on everything the stage returned. */
+  /** Quality checks plus secret and pack pattern scans on everything the stage returned. */
   private check(stage: PlanStageId, out: unknown, s: PlanState): SensorResult[] {
     const p = this.cfg.planning;
     const problems =
@@ -286,6 +352,7 @@ export class Planner {
 
     const brief = this.briefText(s.brief);
     if (!(await this.screen(s, item, brief))) return this.finish(s);
+    this.memoryStart(s);
     const children = this.d.jira && !this.d.dryRun ? await this.d.jira.children(epicKey).catch(() => []) : [];
     const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, this.inputSensors()) } : {};
 
@@ -295,6 +362,7 @@ export class Planner {
         if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Budget exhausted.");
         const ok = await this.runStage(stage, s, item, children, brief, mcpServers);
         savePlan(repo, s);
+        this.remember(s);
         if (ok === "stop") return this.finish(s);
         if (!ok) {
           const after = s.status as PlanState["status"]; // runStage may have stopped the plan
@@ -345,7 +413,24 @@ export class Planner {
     const p = this.cfg.planning;
     const role = rolePrompt(this.lc, p.prompts[stage]);
     const policy = this.policy(stage);
-    let prompt = this.prompt(stage, item, s, children, brief);
+    let memoryText = "";
+    let memoryRead: { type: string; runId: string; [k: string]: unknown } | undefined;
+    const stageMcp: Record<string, McpServerConfig> = { ...mcpServers };
+    const extraTools: string[] = Object.keys(mcpServers).length ? [...JIRA_READ_TOOLS] : [];
+    if (this.memoryOn(s)) {
+      const snap = s.memory!.snapshot;
+      const shown = memorySection(this.d.repo, stage, snap, this.cfg.memory, [], this.inputSensors());
+      memoryText = shown.text;
+      const search = stageMemory(this.cfg.memory, stage).search;
+      if (search && !this.d.dryRun) {
+        stageMcp.memory = memoryMcpServer({ repo: this.d.repo, runId: s.planId, stage, until: snap.at, audit: this.audit, sensors: this.inputSensors(), detailMaxChars: this.cfg.memory.episodes.detailMaxChars });
+        extraTools.push(MEMORY_SEARCH_TOOL);
+      }
+      memoryRead = { type: "memory.read", runId: s.planId, stage, snapshot: snap.indexHash, snapshotAt: snap.at, pitfalls: shown.pitfalls, lessons: shown.lessons, tokens: shown.tokens, sectionHash: shown.sectionHash, scope: [], search };
+      if (shown.pitfalls.length || shown.lessons.length) this.d.log(`  memory: ${shown.pitfalls.length} pitfall(s), ${shown.lessons.length} lesson(s)${shown.lessons.length ? ` (${shown.lessons.join(", ")})` : ""}`);
+    }
+    let prompt = this.prompt(stage, item, s, children, brief, memoryText);
+    if (memoryRead) this.audit.write({ ...memoryRead, promptTokens: Math.ceil(prompt.length / 4) });
     let resume: string | undefined;
     st.attempts = 0;
     this.d.log(`- ${stage}: started (read-only)`);
@@ -357,7 +442,7 @@ export class Planner {
         runId: s.planId, stage: { id: stage, tools: READ_ONLY_TOOLS, maxTurns: p.maxTurns }, role, prompt, cwd: this.d.repo,
         model: p.model ?? this.cfg.models.default, maxBudgetUsd: Math.max(0.01, this.budget.remainingUsd()),
         policy, audit: this.audit, outputSchema: PLAN_OUTPUT_SCHEMAS[stage], resumeSessionId: resume,
-        extraAllowedTools: Object.keys(mcpServers).length ? JIRA_READ_TOOLS : [], mcpServers, pluginPaths: this.lc.packPaths, skills: skillsFor(this.lc, stage).map((k) => k.qualified), abort: new AbortController(),
+        extraAllowedTools: extraTools, mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skillsFor(this.lc, stage).map((k) => k.qualified), abort: new AbortController(),
       });
       st.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
@@ -378,7 +463,8 @@ export class Planner {
       const results = res.ok ? this.check(stage, res.structured, s) : [];
       st.sensors = results;
       const ok = res.ok && results.every((r) => r.ok);
-      this.audit.write({ type: "stage.sensors", runId: s.planId, stage, attempt, ok, results: results.map((r) => ({ name: r.name, ok: r.ok })), agentError: res.error });
+      const failures = results.filter((r) => !r.ok && !r.optional).map((r) => ({ name: r.name, code: errorCode(r.details), line: cleanDetail(r.details, this.inputSensors(), this.cfg.memory.episodes.detailMaxChars) }));
+      this.audit.write({ type: "stage.sensors", runId: s.planId, stage, attempt, ok, results: results.map((r) => ({ name: r.name, ok: r.ok })), ...(failures.length ? { failures } : {}), agentError: res.error });
       if (ok) {
         (s.outputs as Record<string, unknown>)[stage] = res.structured;
         st.status = "passed";
@@ -434,6 +520,15 @@ export class Planner {
     const decision = await this.d.gate.request({ issueKey: s.epicKey, gate, tier: s.tier, summary, evidence: [...evidence, `.agenticrig/plans/${s.epicKey}/audit.jsonl`] });
     this.audit.write({ type: "gate", runId: s.planId, gate, status: decision.status, by: decision.by, comment: decision.comment });
     if (decision.status === "approved") {
+      if (s.tier === "high" && decision.by && decision.by === s.requestedBy && decision.by !== "auto-approve (dry run)") {
+        this.audit.write({ type: "gate.sod-blocked", runId: s.planId, gate, by: decision.by, requestedBy: s.requestedBy });
+        this.d.gate.reset?.(gate);
+        s.gates[gate] = { status: "pending" };
+        s.status = "waiting-gate";
+        s.reason = `Separation of duties: ${decision.by} started this high-risk plan and cannot approve gate "${gate}". Another person must approve with: agenticrig approve ${s.epicKey} ${gate} --by <other-name>`;
+        this.d.log(`  BLOCKED: ${s.reason}`);
+        return false;
+      }
       s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
       this.d.log(`  gate ${gate}: approved by ${decision.by}`);
       // Page status lines follow the decision.
@@ -482,6 +577,7 @@ export class Planner {
 
   private finish(s: PlanState): PlanState {
     savePlan(this.d.repo, s);
+    this.remember(s);
     return s;
   }
 }

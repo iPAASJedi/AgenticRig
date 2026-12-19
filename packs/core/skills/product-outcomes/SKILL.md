@@ -20,7 +20,7 @@ Who is affected, what goes wrong today, how often or how much, and the evidence:
 
 ## Personas
 
-Specific roles with a goal ("returning patient booking a follow-up", "care coordinator covering a night shift"), not "users".
+Specific roles with a goal ("returning customer managing a subscription", "operations lead covering a night shift"), not "users".
 
 ## Scope
 

@@ -13,7 +13,7 @@ project:
   promptPreamble: prompts/common.md   # operating principles prepended to every role prompt
 
 jira:
-  baseUrl: https://agenticjedi1.atlassian.net   # override with JIRA_BASE_URL
+  baseUrl: https://example.atlassian.net   # override with JIRA_BASE_URL
   # projectKey: ARIG
   postComments: true
   readComments: true    # intake, discovery and planning read people's comments (decisions); the harness's own are skipped
@@ -25,8 +25,8 @@ jira:
 
 github:
   # Repository the harness opens pull requests on. Override with GITHUB_REPOSITORY=owner/repo.
-  owner: iPAASJedi
-  repo: AgenticRig
+  owner: your-org
+  repo: your-repo
   branchPrefix: agenticrig/
   draftPullRequests: true
 
@@ -42,9 +42,9 @@ risk:
   default: medium
   rules:
     - tier: high
-      whenLabels: [safety-critical, security, payments, phi, regulated]
+      whenLabels: [safety-critical, security, payments, regulated]
     - tier: high
-      whenSummaryMatches: "(auth|encryption|consent|delete user|migration)"
+      whenSummaryMatches: "(auth|encryption|delete user|migration)"
     - tier: low
       whenLabels: [docs, chore, low-risk]
 
@@ -97,7 +97,7 @@ gates:
 # Nobody's agent reads or writes these (standing rigging).
 # Input and guidance guardrails. Every value below is the default.
 guardrails:
-  inputScreening: block               # block | warn | off: secrets and PHI in the work item or brief stop the run before any model sees them
+  inputScreening: block               # block | warn | off: secrets and pack sensitive-data patterns in the work item or brief stop the run before any model sees them
   raiseRiskOnInjectionSignals: true   # instruction-like text in the input makes the run high risk (every gate)
   readOnlyPaths:                      # every agent may read these, none may write them, no file plan may include them
     - CLAUDE.md
@@ -157,8 +157,8 @@ planning:
 # Living documentation in Confluence, written by the harness after each stage passes (agents have no Confluence access).
 # confluence:
 #   enabled: true
-#   spaceKey: MyHealthAp          # from /wiki/spaces/<key>
-#   parentPageId: "688304"        # default: the space home page
+#   spaceKey: ENG                 # from /wiki/spaces/<key>
+#   parentPageId: "123456"        # default: the space home page
 #   pages: { epic: true, stories: true, story: true, design: true }
 
 stages:
@@ -225,7 +225,7 @@ stages:
     skipForTiers: [low]
     maxTurns: 10
 
-# Plugin packs loaded into every agent session (skills, plus pattern sensors and protected paths).
+# Plugin packs loaded into every agent session (skills, plus pattern sensors, validators, sensors and protected paths).
 packs:
   - packs/core
-  # - packs/hls   # enable for healthcare work: PHI pattern sensor and handling skill
+  # - packs/hls   # optional vertical pack (healthcare & life sciences): HIPAA sensors, FHIR R4 validator and skills

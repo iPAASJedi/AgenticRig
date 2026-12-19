@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { loadConfig } from "./config/load.js";
+import { loadConfig, loadSinglePack } from "./config/load.js";
 import { GateId, type StageId } from "./config/schema.js";
 import { DryRunRunner } from "./agents/dryRun.js";
 import { SdkAgentRunner } from "./agents/runner.js";
@@ -15,14 +15,13 @@ import { Orchestrator } from "./orchestrator/orchestrator.js";
 import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/state.js";
 import { currentUser } from "./util/exec.js";
 import { doctor } from "./doctor.js";
-import { validateFhirFiles } from "./fhir/cli.js";
 import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { DryRunPlanRunner } from "./planning/dryRun.js";
 import { Planner } from "./planning/planner.js";
 import { PLAN_GATES, loadPlan, planDir, type PlanGateId } from "./planning/state.js";
 import { SECRET_SENSOR } from "./sensors/patterns.js";
 import { explainStage, memoryShow, verifyMemory } from "./memory/admin.js";
-import { decideLesson, getLesson, LessonError, loadLessons, purgeLesson } from "./memory/lessons.js";
+import { decideLesson, expireDue, getLesson, LessonError, loadLessons, purgeLesson } from "./memory/lessons.js";
 import { promoteLesson, reflect } from "./memory/reflect.js";
 import { memoryAudit, memoryDir, memoryIsOff, memoryOffFile, MemoryStore } from "./memory/store.js";
 
@@ -50,8 +49,7 @@ Agent memory (off until memory.enabled: true):
   agenticrig lessons list [--repo <path>]
   agenticrig lessons show|approve|reject|retire|renew <ID> --by <name> [--comment "..."]
   agenticrig doctor [--repo <path>] [--config <file>]
-  agenticrig validate-fhir <file...> [--server <base>] [--jar <validator_cli.jar>] [--profile <url>] [--ig <pkg#ver>] [--json]
-                                   FHIR R4 checks; --json prints an OperationOutcome
+  agenticrig pack <pack-name> <command> [args...]  run a CLI command contributed by a vertical pack (e.g. pack hls validate-fhir)
 
 Gates: delivery ${GateId.options.filter((g) => !(PLAN_GATES as string[]).includes(g)).join(", ")}; planning ${PLAN_GATES.join(", ")}
 Environment: see .env.example (ANTHROPIC_API_KEY or a cloud provider, JIRA_*, GITHUB_TOKEN).`;
@@ -99,11 +97,25 @@ async function main(): Promise<number> {
   const configPath = values.config ?? (existsSync(join(repo, "agenticrig.config.yaml")) ? join(repo, "agenticrig.config.yaml") : join(harnessRoot, "agenticrig.config.yaml"));
 
   if (cmd === "doctor") return doctor(configPath, repo);
-  if (cmd === "validate-fhir") {
-    return validateFhirFiles(positionals.slice(1), {
-      server: values.server ?? process.env.FHIR_VALIDATE_URL, jar: values.jar ?? process.env.FHIR_VALIDATOR_JAR,
-      profile: values.profile, igs: values.ig, tx: process.env.FHIR_TX, json: !!values.json,
-    });
+  if (cmd === "pack") {
+    const packName = positionals[1];
+    const subCmd = positionals[2];
+    if (!packName) { console.error("Usage: agenticrig pack <pack-name> <command> [args...]"); return 2; }
+    const { manifest, plugin } = await loadSinglePack(dirname(configPath), packName);
+    const cmds = plugin?.commands ?? [];
+    if (!subCmd) {
+      console.log(`Pack "${manifest.name}": ${manifest.description || "no description"}`);
+      if (!cmds.length) { console.log("No CLI commands registered by this pack."); return 0; }
+      console.log("\nCommands:");
+      for (const c of cmds) console.log(`  ${c.name.padEnd(18)} ${c.summary}\n    ${c.usage}`);
+      return 0;
+    }
+    const found = cmds.find((c) => c.name === subCmd);
+    if (!found) {
+      console.error(`Pack "${manifest.name}" has no command "${subCmd}". Available: ${cmds.map((c) => c.name).join(", ") || "none"}.`);
+      return 2;
+    }
+    return found.run(positionals.slice(3), values);
   }
   if (cmd === "kill") {
     ensureHarnessDir(repo);
@@ -118,7 +130,7 @@ async function main(): Promise<number> {
   if (!key) { console.error("Missing <ISSUE-KEY>.\n\n" + HELP); return 2; }
   if (cmd === "explain") {
     if (!values.stage) { console.error("Usage: agenticrig explain <ISSUE-KEY> --stage <stage>"); return 2; }
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     console.log(explainStage(repo, key, values.stage, lc.config.memory, [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)]));
     return 0;
   }
@@ -143,15 +155,13 @@ async function main(): Promise<number> {
     const r = AuditLog.verify(existsSync(join(runDir(repo, key), "audit.jsonl")) || !existsSync(planLog) ? join(runDir(repo, key), "audit.jsonl") : planLog);
     console.log(r.ok ? `Audit chain intact (${r.records} records).` : `Audit chain BROKEN at record ${r.brokenAt}.`);
     if (!values.memory) return r.ok ? 0 : 1;
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     const v = verifyMemory(repo, [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)]);
     for (const l of v.lines) console.log(l);
     return r.ok && v.ok ? 0 : 1;
   }
   if (cmd === "approve") {
     const gate = GateId.parse(gateArg);
-    // Terminals and chat apps turn quotes into curly ones; an approver's name never contains quote marks.
-    if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
     if (!values.by) { console.error("--by <name> is required: approvals carry a person's identity."); return 2; }
     const isPlan = (PLAN_GATES as string[]).includes(gate);
     const s = isPlan ? loadPlan(repo, key) : loadState(repo, key);
@@ -163,7 +173,7 @@ async function main(): Promise<number> {
     if (!isPlan && s) {
       // Show the decision in Jira and Confluence now, not only when the run is next started.
       try {
-        const lc = loadConfig(configPath);
+        const lc = await loadConfig(configPath);
         const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
         const confluence = jira && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
         const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: !jira, log: (m) => console.log(m) });
@@ -177,12 +187,11 @@ async function main(): Promise<number> {
     return 0;
   }
   if (cmd === "rework") {
-    if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
     if (!key || !values.from || !values.by || !values.reason?.trim()) {
       console.error('Usage: agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "why"   (every option is required)');
       return 2;
     }
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
     const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, repo, dryRun: !jira, log: (m) => console.log(m) });
     try {
@@ -197,7 +206,7 @@ async function main(): Promise<number> {
     }
   }
   if (cmd === "report") {
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
     const confluence = jira && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
     const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: !jira, log: (m) => console.log(m) });
@@ -207,7 +216,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (cmd === "publish") {
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     if (!lc.config.confluence?.enabled) { console.error("Confluence is not enabled in the config (confluence.enabled)."); return 2; }
     const jira = JiraClient.fromEnv(lc.config.jira.baseUrl);
     const confluence = ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl);
@@ -220,11 +229,12 @@ async function main(): Promise<number> {
   if (cmd === "plan") {
     const dryRun = !!values["dry-run"];
     if (values.yes && !dryRun) { console.error("--yes auto-approves gates and is only allowed with --dry-run."); return 2; }
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     const jira = dryRun ? undefined : JiraClient.fromEnv(lc.config.jira.baseUrl);
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(planDir(repo, key));
     const confluence = !dryRun && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
-    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m) });
+    if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
+    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined });
     const p = await planner.plan(key);
     console.log(`\nResult: ${p.status}${p.reason && p.status !== "previewed" ? ` (${p.reason})` : ""}. Evidence: ${planDir(repo, key)}`);
     return ["published", "previewed", "waiting-gate"].includes(p.status) ? 0 : 1;
@@ -232,13 +242,13 @@ async function main(): Promise<number> {
   if (cmd === "run") {
     const dryRun = !!values["dry-run"];
     if (values.yes && !dryRun) { console.error("--yes auto-approves gates and is only allowed with --dry-run."); return 2; }
-    const lc = loadConfig(configPath);
+    const lc = await loadConfig(configPath);
     const cfg = lc.config;
     const jira = dryRun ? undefined : JiraClient.fromEnv(cfg.jira.baseUrl);
     const target = pullRequestTarget(repo, cfg.github);
     for (const w of target.warnings) console.log(`Note: ${w}`);
     const [owner, name] = [target.owner, target.repo];
-    const github = dryRun ? undefined : new GitHubRepo(owner, name);
+    const github = dryRun ? undefined : new GitHubRepo(owner, name, process.env.GITHUB_TOKEN, fetch, { apiBaseUrl: cfg.github.apiBaseUrl, webBaseUrl: cfg.github.webBaseUrl });
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(runDir(repo, key));
     if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
     const orch = new Orchestrator(lc, {
@@ -258,7 +268,7 @@ type Values = Record<string, string | boolean | string[] | undefined>;
 
 /** agenticrig memory | lessons | reflect: operate agent memory for the repository. */
 async function memoryCommand(cmd: string, sub: string | undefined, id: string | undefined, v: Values, repo: string, configPath: string): Promise<number> {
-  const lc = loadConfig(configPath);
+  const lc = await loadConfig(configPath);
   const cfg = lc.config.memory;
   const sensors = [SECRET_SENSOR, ...lc.packs.flatMap((p) => p.patternSensors)];
   const by = typeof v.by === "string" ? v.by : "";
@@ -313,6 +323,8 @@ async function memoryCommand(cmd: string, sub: string | undefined, id: string | 
 
   // lessons
   if (sub === "list" || !sub) {
+    const expired = expireDue(repo);
+    if (expired.length) console.log(`Expired (not renewed in time): ${expired.join(", ")}`);
     const { lessons, problems } = loadLessons(repo);
     if (!lessons.length) console.log("No lessons yet. They are proposed by: agenticrig reflect");
     for (const { lesson: l, trusted } of lessons) {
@@ -341,7 +353,7 @@ async function memoryCommand(cmd: string, sub: string | undefined, id: string | 
     console.log(`${id} is ${l.state} (version ${l.version}).${l.state === "active" ? ` Shown to agents in ${l.scope.stages.join(", ")} from their next run's snapshot until ${l.expiresAt?.slice(0, 10)}.` : ""}`);
     if (sub === "approve" && l.state === "active" && l.target !== "memory-only") {
       let github: GitHubRepo | undefined;
-      try { const t = pullRequestTarget(repo, lc.config.github); github = process.env.GITHUB_TOKEN ? new GitHubRepo(t.owner, t.repo) : undefined; } catch { /* no remote */ }
+      try { const t = pullRequestTarget(repo, lc.config.github); github = process.env.GITHUB_TOKEN ? new GitHubRepo(t.owner, t.repo, process.env.GITHUB_TOKEN, fetch, { apiBaseUrl: lc.config.github.apiBaseUrl, webBaseUrl: lc.config.github.webBaseUrl }) : undefined; } catch { /* no remote */ }
       await promoteLesson(repo, l, { github, defaultBranch: lc.config.project.defaultBranch, dryRun: !!v["dry-run"], log: (m) => console.log(m) });
     }
     if (cfg.lessons.lessonsIssue && process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN) {

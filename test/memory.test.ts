@@ -20,10 +20,10 @@ import { explainStage, verifyMemory } from "../src/memory/admin.js";
 import { AuditLog } from "../src/evidence/audit.js";
 import { HARNESS_ROOT, tempRepo } from "./helpers.js";
 
+const BASE_MEM_LC = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+
 function config(over: Partial<MemoryConfig> = {}): LoadedConfig {
-  const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
-  lc.config.memory = { ...lc.config.memory, ...over };
-  return lc;
+  return { ...BASE_MEM_LC, config: { ...BASE_MEM_LC.config, memory: { ...BASE_MEM_LC.config.memory, ...over } } };
 }
 
 /** Dry-run runner that keeps every prompt it was given. */
@@ -298,13 +298,16 @@ test("an approved lesson's suggested change becomes a pull request from a separa
   const { GitHubRepo } = await import("../src/integrations/github/client.js");
   const { promoteLesson, syncPromotions } = await import("../src/memory/reflect.js");
   const repo = tempRepo();
+  writeFileSync(join(repo, "CLAUDE.md"), "# guidance\n");
+  execFileSync("git", ["add", "CLAUDE.md"], { cwd: repo });
+  execFileSync("git", ["commit", "-qm", "add guidance"], { cwd: repo });
   const remote = mkdtempSync(join(tmpdir(), "remote-"));
   execFileSync("git", ["init", "-q", "--bare"], { cwd: remote });
   execFileSync("git", ["remote", "add", "origin", remote], { cwd: repo });
   execFileSync("git", ["checkout", "-q", "-b", "agenticrig/OTHER-1"], { cwd: repo });
   writeFileSync(join(repo, "work.txt"), "uncommitted work in progress\n");
   const cfg = config().config.memory.lessons;
-  const diff = "--- a/README.md\n+++ b/README.md\n@@ -1 +1,3 @@\n # target\n+\n+Run tests with npm test only.\n";
+  const diff = "--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -1 +1,3 @@\n # guidance\n+\n+Run tests with npm test only.\n";
   proposeLesson(repo, draft({ target: "claude-md", suggestedChange: diff }));
   const l = decideLesson(repo, "L-0001", "approve", "lead@example.com", cfg);
   const calls: string[] = [];
@@ -316,9 +319,9 @@ test("an approved lesson's suggested change becomes a pull request from a separa
   const gh = new GitHubRepo("o", "r", "token", fake);
   const url = await promoteLesson(repo, l, { github: gh, defaultBranch: "main", dryRun: false, log: () => {} });
   assert.equal(url, "https://github.com/o/r/pull/7");
-  assert.equal(execFileSync("git", ["show", "agenticrig/lesson-L-0001:README.md"], { cwd: remote, encoding: "utf8" }), "# target\n\nRun tests with npm test only.\n", "pushed from the default branch with the change");
+  assert.equal(execFileSync("git", ["show", "agenticrig/lesson-L-0001:CLAUDE.md"], { cwd: remote, encoding: "utf8" }), "# guidance\n\nRun tests with npm test only.\n", "pushed from the default branch with the change");
   assert.equal(execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), "agenticrig/OTHER-1", "the working copy is untouched");
-  assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "# target\n");
+  assert.equal(readFileSync(join(repo, "CLAUDE.md"), "utf8"), "# guidance\n");
   assert.ok(existsSync(join(repo, "work.txt")));
   assert.ok(existsSync(join(lessonsDir(repo), "L-0001.patch")));
   assert.deepEqual(await syncPromotions(repo, gh, () => {}), ["L-0001"]);
@@ -361,4 +364,37 @@ test("CLI: memory show, off and on, lessons list and decisions, explain, verify-
   assert.ok(!existsSync(memoryOffFile(repo)));
   assert.equal(cli("verify-audit", "C-1", "--memory").code, 0);
   assert.equal(cli("memory", "purge", "--signature", "x").code, 2, "purge needs --by and --reason");
+});
+
+test("review fix: one gate rejection audited twice (approve, then the run) is one episode, and a single rejection is not a reflection candidate", () => {
+  const repo = tempRepo();
+  const path = join(runDir(repo, "G-1"), "audit.jsonl");
+  const audit = new AuditLog(path);
+  const ctx = { issueKey: "G-1", runId: "RG", tier: "medium", packs: [], gateStage: { spec: "intake" } };
+  audit.write({ type: "gate", runId: "RG", gate: "spec", status: "rejected", by: "po@example.com", comment: "Add AC for duplicates", via: "approve" });
+  captureEpisodes(repo, path, ctx, config().config.memory, [SECRET_SENSOR]);
+  audit.write({ type: "gate", runId: "RG", gate: "spec", status: "rejected", by: "po@example.com", comment: "Add AC for duplicates" });
+  captureEpisodes(repo, path, ctx, config().config.memory, [SECRET_SENSOR]);
+  const eps = new MemoryStore(repo).episodes().filter((e) => e.kind === "gate_rejected");
+  assert.equal(eps.length, 1);
+  assert.equal(selectCandidates(eps, [], config().config.memory.reflection).length, 0);
+});
+
+test("review fix: purge removes resolutions that sit in a later month than their episode", () => {
+  const repo = tempRepo();
+  const store = new MemoryStore(repo);
+  store.add([{ id: "ep_old", repo: "r", issueKey: "K", runId: "RUN-A", stage: "build", kind: "check_failed", signature: "build:check_failed:x", detail: "d", resolution: null, tier: "low", packs: [], source: { audit: "K", seq: 1, hash: "h" }, at: "2026-11-30T23:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" }]);
+  store.resolve("ep_old", { kind: "human_fix", runId: "RUN-B", files: ["src/a.ts"], at: "2026-12-02T00:00:00.000Z" });
+  assert.equal(store.segments().length, 2);
+  const r = store.purge({ runId: "RUN-A" }, "dpo@example.com", "request");
+  assert.equal(r.removed, 1);
+  assert.equal(r.segments.length, 2, "both months rewritten");
+  assert.ok(!readFileSync(join(memoryDir(repo), "episodes", "2026-12.jsonl"), "utf8").includes("src/a.ts"));
+  assert.equal(store.verify().ok, true);
+});
+
+test("review fix: a reflection looks at no more than ten candidates", () => {
+  const eps: Episode[] = [];
+  for (let s = 0; s < 14; s++) for (let i = 0; i < 3; i++) eps.push({ id: `ep_${s}_${i}`, repo: "r", issueKey: "K", runId: `R${i}`, stage: "build", kind: "check_failed", signature: `build:check_failed:c${s}`, detail: "d", resolution: null, tier: "low", packs: [], source: { audit: "K", seq: s * 3 + i, hash: "h" }, at: "2026-12-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" });
+  assert.equal(selectCandidates(eps, [], config().config.memory.reflection).length, 10);
 });

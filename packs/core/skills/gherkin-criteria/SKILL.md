@@ -12,7 +12,7 @@ AC3: Rejects a registration without a date of birth [FR-2]
   Given a registration request with no dateOfBirth
   When it is submitted
   Then the response is 422 with error "validation" and field "dateOfBirth"
-  And no patient record is created
+  And no account record is created
 ```
 
 ## Rules

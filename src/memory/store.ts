@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AuditLog } from "../evidence/audit.js";
+import { withFileLock } from "../util/lock.js";
 
 /**
  * Episodic memory: facts about what happened in earlier runs, derived by the harness from its own
@@ -166,18 +167,24 @@ export class MemoryStore {
     return this.segments().flatMap((f) => readSegment(join(episodesDir(this.repo), f)));
   }
 
+  private lockPath(): string {
+    return join(memoryDir(this.repo), ".store.lock");
+  }
+
   private append(rec: Omit<EpisodeRecord, keyof Chain> | Omit<ResolutionRecord, keyof Chain> | Omit<TombstoneRecord, keyof Chain>): void {
-    mkdirSync(episodesDir(this.repo), { recursive: true });
-    const path = this.segmentPath(rec.at);
-    const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
-    const last = lines.length ? (JSON.parse(lines[lines.length - 1]) as Chain) : undefined;
-    const base = { ...rec, seq: (last?.seq ?? 0) + 1, prevHash: last?.hash ?? GENESIS };
-    appendFileSync(path, JSON.stringify({ ...base, hash: digest(base) }) + "\n");
+    withFileLock(this.lockPath(), () => {
+      mkdirSync(episodesDir(this.repo), { recursive: true });
+      const path = this.segmentPath(rec.at);
+      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
+      const last = lines.length ? (JSON.parse(lines[lines.length - 1]) as Chain) : undefined;
+      const base = { ...rec, seq: (last?.seq ?? 0) + 1, prevHash: last?.hash ?? GENESIS };
+      appendFileSync(path, JSON.stringify({ ...base, hash: digest(base) }) + "\n");
+    });
   }
 
   /** Every live episode (resolutions applied, purged and expired ones left out), optionally as of a time. */
   episodes(opts: { until?: string; now?: string } = {}): Episode[] {
-    const now = opts.now ?? new Date().toISOString();
+    const now = opts.now ?? opts.until ?? new Date().toISOString();
     return mergeRecords(this.records(), opts.until).filter((e) => e.expiresAt > now);
   }
 
@@ -230,36 +237,48 @@ export class MemoryStore {
         removed.push(f);
       }
     }
-    if (removed.length) this.saveIndex();
+    if (removed.length) {
+      this.saveIndex();
+      memoryAudit(this.repo).write({ type: "memory.retention", runId: "memory", removed });
+    }
     return removed;
   }
 
   /**
    * Right to forget: rewrite each affected segment with a tombstone in place of every removed record,
    * re-chain it, and return the old and new segment hashes so the removal itself is evidenced.
+   * When both signature and runId are given, both must match (AND).
    */
   purge(match: { signature?: string; runId?: string }, by: string, reason: string): { removed: number; segments: { file: string; oldHash: string; newHash: string }[] } {
-    const at = new Date().toISOString();
-    const changed: { file: string; oldHash: string; newHash: string }[] = [];
-    let removed = 0;
-    for (const f of this.segments()) {
-      const path = join(episodesDir(this.repo), f);
-      const recs = readSegment(path);
-      const hit = (r: SegmentRecord) => r.rec === "episode" && ((match.signature && r.signature === match.signature) || (match.runId && r.runId === match.runId));
-      if (!recs.some(hit)) continue;
-      const ids = new Set(recs.filter(hit).map((r) => (r as EpisodeRecord).id));
-      const next = recs.map(({ seq: _s, prevHash: _p, hash: _h, ...r }) => {
-        if (r.rec === "episode" && ids.has(r.id)) { removed++; return { rec: "tombstone" as const, id: r.id, by, reason, at }; }
-        if (r.rec === "resolution" && ids.has(r.of)) return { rec: "tombstone" as const, id: `${r.of}:resolution`, by, reason, at };
-        return r;
-      });
-      const rechained = chain(next as object[]) as unknown as SegmentRecord[];
-      const oldHash = recs[recs.length - 1]?.hash ?? GENESIS;
-      writeAtomic(path, rechained.map((r) => JSON.stringify(r)).join("\n") + "\n");
-      changed.push({ file: f, oldHash, newHash: rechained[rechained.length - 1].hash });
-    }
-    if (removed) this.saveIndex();
-    return { removed, segments: changed };
+    if (!match.signature && !match.runId) return { removed: 0, segments: [] };
+    return withFileLock(this.lockPath(), () => {
+      const at = new Date().toISOString();
+      const changed: { file: string; oldHash: string; newHash: string }[] = [];
+      let removed = 0;
+      // Ids across every segment first: a resolution can sit in a later month than its episode.
+      const hit = (r: SegmentRecord) =>
+        r.rec === "episode"
+        && (!match.signature || r.signature === match.signature)
+        && (!match.runId || r.runId === match.runId);
+      const ids = new Set(this.records().filter(hit).map((r) => (r as EpisodeRecord).id));
+      if (!ids.size) return { removed: 0, segments: [] };
+      for (const f of this.segments()) {
+        const path = join(episodesDir(this.repo), f);
+        const recs = readSegment(path);
+        if (!recs.some((r) => (r.rec === "episode" && ids.has(r.id)) || (r.rec === "resolution" && ids.has(r.of)))) continue;
+        const next = recs.map(({ seq: _s, prevHash: _p, hash: _h, ...r }) => {
+          if (r.rec === "episode" && ids.has(r.id)) { removed++; return { rec: "tombstone" as const, id: r.id, by, reason, at }; }
+          if (r.rec === "resolution" && ids.has(r.of)) return { rec: "tombstone" as const, id: `${r.of}:resolution`, by, reason, at };
+          return r;
+        });
+        const rechained = chain(next as object[]) as unknown as SegmentRecord[];
+        const oldHash = recs[recs.length - 1]?.hash ?? GENESIS;
+        writeAtomic(path, rechained.map((r) => JSON.stringify(r)).join("\n") + "\n");
+        changed.push({ file: f, oldHash, newHash: rechained[rechained.length - 1].hash });
+      }
+      if (removed) this.saveIndex();
+      return { removed, segments: changed };
+    });
   }
 
   /** Check every segment's chain. */

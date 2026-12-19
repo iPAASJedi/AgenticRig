@@ -1,6 +1,7 @@
 {
   "name": "hls",
   "description": "Healthcare and life sciences pack. Encodes HIPAA Security, Privacy and Breach Notification rules (45 CFR Parts 160 and 164) and FHIR R4 validation (hl7.org/fhir/R4/validation.html) as guards, sensors, risk rules and skills. Supports compliance and interoperability work; it is not legal advice and does not make a system compliant on its own.",
+  "plugin": "dist/index.js",
   "patternSensors": [
     {
       "name": "hipaa-identifiers",
@@ -167,7 +168,7 @@
   ],
   "sensors": {
     "fhir-r4": {
-      "type": "builtin",
+      "type": "pack",
       "name": "fhir-r4"
     }
   },
@@ -221,6 +222,12 @@
     "requiredNfrCategories": [
       "privacy",
       "compliance"
+    ],
+    "measurableStandards": [
+      "HIPAA",
+      "CFR",
+      "FHIR",
+      "HL7"
     ]
   },
   "stageSkills": {

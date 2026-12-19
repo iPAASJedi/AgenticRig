@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { loadConfig, resolveAsset, skillsFor, type LoadedConfig } from "./config/load.js";
 import { JiraClient } from "./integrations/jira/client.js";
@@ -18,7 +17,7 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
   console.log("AgenticRig doctor");
   let lc: LoadedConfig | undefined;
   try {
-    lc = loadConfig(configPath);
+    lc = await loadConfig(configPath);
     ok(`config ${configPath}: ${lc.config.stages.length} stages, packs: ${lc.packs.map((p) => p.name).join(", ") || "none"}`);
     for (const st of lc.config.stages) {
       if (!existsSync(resolveAsset(lc.root, st.prompt))) fail(`prompt for ${st.id} missing: ${st.prompt}`);
@@ -83,15 +82,8 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
       if (/-> 401/.test(msg)) warn("Jira rejected the credentials. JIRA_EMAIL must be the Atlassian login that created the token; use a classic API token (id.atlassian.com > Security > Create API token, not 'with scopes'); no quotes or spaces in .env.");
       jiraAuthFailed = /-> 40[13]/.test(msg);
     }
-    if (lc.packs.some((p) => p.contentValidators.includes("fhir-r4"))) {
-      ok("FHIR R4: built-in checks on (pre-write guard and fhir-r4 sensor)");
-      if (e.FHIR_VALIDATE_URL) ok(`FHIR R4: $validate against ${e.FHIR_VALIDATE_URL}`);
-      if (e.FHIR_VALIDATOR_JAR) {
-        if (!existsSync(e.FHIR_VALIDATOR_JAR)) fail(`FHIR_VALIDATOR_JAR not found: ${e.FHIR_VALIDATOR_JAR} (run scripts/install-fhir-validator.sh)`);
-        else if (spawnSync("java", ["-version"]).status !== 0) fail("FHIR_VALIDATOR_JAR is set but Java is not installed (needs Java 11+)");
-        else ok(`FHIR R4: official validator ${e.FHIR_VALIDATOR_JAR}${e.FHIR_TX ? ` (terminology ${e.FHIR_TX})` : ""}`);
-      }
-      if (!e.FHIR_VALIDATE_URL && !e.FHIR_VALIDATOR_JAR) warn("FHIR R4: no terminology or profile validation; set FHIR_VALIDATOR_JAR or FHIR_VALIDATE_URL for full checks");
+    for (const { plugin } of lc.plugins) {
+      await plugin.doctor?.(e, { ok, warn, fail });
     }
     const cf = lc?.config.confluence;
     if (cf?.enabled) {

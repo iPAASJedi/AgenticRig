@@ -110,7 +110,7 @@ test("approving the release writes the delivery report and previews its Confluen
   const dir = mkdtempSync(join(tmpdir(), "rep-"));
   const cfgText = readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8").replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n") + "\nconfluence:\n  enabled: true\n  spaceKey: MyHealthAp\n";
   writeFileSync(join(dir, "agenticrig.config.yaml"), cfgText);
-  const lc = loadConfig(join(dir, "agenticrig.config.yaml"));
+  const lc = await loadConfig(join(dir, "agenticrig.config.yaml"));
   const repo = tempRepo();
   mkdirSync(join(repo, ".agenticrig", "issues"), { recursive: true });
   writeFileSync(join(repo, ".agenticrig", "issues", "REP-1.json"), JSON.stringify({ key: "REP-1", summary: "Add a request handler", description: "Return success for valid requests.", issueType: "Story", status: "To Do", labels: ["phi"], components: [], url: "local:REP-1" }));
@@ -197,7 +197,7 @@ test("guardrails: what acted during delivery, and what production must keep, fro
   const row = (n: string) => r.guardrails!.delivery.find((x) => x.name === n)!.result;
   assert.equal(row("Input screening"), "Passed: 2 input(s) screened, no findings");
   assert.equal(row("Tool guard"), "4 tool call(s) checked, 3 blocked (command allow-list 1, test ownership 1, sensitive content in a write 1)");
-  assert.equal(row("Pack content patterns (e.g. HIPAA)"), "Failed 1 of 2 runs, fixed before release (build); 1 write(s) blocked before they happened");
+  assert.equal(row("Pack content patterns"), "Failed 1 of 2 runs, fixed before release (build); 1 write(s) blocked before they happened");
   assert.match(row("Tests first, owned by the test stage"), /1 attempt\(s\) to change tests from the build stage blocked/);
   assert.match(row("Separation of duties"), /^Held: approvals by po@example.com, rel@example.com; run started by dev@example.com/);
   assert.equal(row("Outbound screening and redaction"), "1 Confluence update(s), 1 blocked; 1 Jira report(s) redacted");

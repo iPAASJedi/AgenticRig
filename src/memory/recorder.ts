@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { MemoryConfig } from "../config/schema.js";
 import type { PatternSensor } from "../config/load.js";
+import { denialCategory } from "../guards/policy.js";
 import { redact } from "../guards/untrusted.js";
+
+export { denialCategory };
 import { parseGitHubRemote } from "../integrations/github/client.js";
 import { git } from "../util/exec.js";
 import { episodeId, memoryDir, MemoryStore, sha256, type Episode, type EpisodeKind, type Resolution } from "./store.js";
@@ -26,6 +29,8 @@ export interface RunContext {
   requestedBy?: string;
   /** gate id -> stage that the gate follows. */
   gateStage: Record<string, string>;
+  /** Optional distinct cursor key (e.g. "plan:EPIC-1") when a repo has both a plan and a run audit log. */
+  cursorKey?: string;
 }
 
 const cursorPath = (repo: string) => join(memoryDir(repo), "cursor.json");
@@ -70,20 +75,6 @@ function guardKey(reason: string, input: Record<string, unknown>): string {
   return "other";
 }
 
-/** Same categories as the delivery report, kept here so memory does not depend on reporting. */
-export function denialCategory(reason: string): string {
-  if (/Skill .*not enabled|full skill name/i.test(reason)) return "skill allow-list";
-  if (/tests are owned by the test stage/i.test(reason)) return "test ownership";
-  if (/agent guidance and pipeline configuration/i.test(reason)) return "read-only guidance";
-  if (/protected path|outside the repository|leaves the repository/i.test(reason)) return "protected or outside paths";
-  if (/write scope|is read-only/i.test(reason)) return "write scope";
-  if (/Write blocked before it happened/i.test(reason)) return "sensitive content in a write";
-  if (/valid FHIR/i.test(reason)) return "FHIR validation on write";
-  if (/not on the .* stage's tool list/i.test(reason)) return "tool list";
-  if (/allow-list|shell commands|Command substitution|blocked by harness policy/i.test(reason)) return "command allow-list";
-  return "other";
-}
-
 const STEP: Record<string, string> = { build: "commit", review: "pull-request", release: "push" };
 
 export interface CaptureResult { written: string[]; resolved: string[] }
@@ -96,10 +87,12 @@ export interface CaptureResult { written: string[]; resolved: string[] }
 export function captureEpisodes(repo: string, auditPath: string, ctx: RunContext, cfg: MemoryConfig, sensors: PatternSensor[], onWrite?: (id: string) => void): CaptureResult {
   if (!existsSync(auditPath)) return { written: [], resolved: [] };
   const cursors = loadCursors(repo);
-  const c: Cursor = cursors[ctx.issueKey] ?? { seq: 0, open: [], touched: {}, attempt: {} };
+  const cKey = ctx.cursorKey ?? ctx.issueKey;
+  const c: Cursor = cursors[cKey] ?? { seq: 0, open: [], touched: {}, attempt: {} };
   const recs = readFileSync(auditPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as AuditRec).filter((r) => r.seq > c.seq);
   if (!recs.length) return { written: [], resolved: [] };
   const store = new MemoryStore(repo);
+  const known = store.knownIds();
   const name = repoName(repo);
   const max = cfg.episodes.detailMaxChars;
   const eps: Episode[] = [];
@@ -107,8 +100,9 @@ export function captureEpisodes(repo: string, auditPath: string, ctx: RunContext
   const expires = (at: string) => new Date(new Date(at).getTime() + cfg.episodes.retentionDays * 86_400_000).toISOString();
 
   const episode = (r: AuditRec, kind: EpisodeKind, stage: string, signature: string, detail: string, extra = "", attempt?: number, gate?: string): void => {
-    const id = episodeId(ctx.issueKey, r.seq, kind, extra);
-    if (eps.some((e) => e.id === id)) return;
+    // A gate decision is audited twice (by agenticrig approve, then by the run that reads it): key those by content, not position.
+    const id = kind === "gate_rejected" ? episodeId(ctx.issueKey, 0, kind, `${r.runId}:${extra}`) : episodeId(ctx.issueKey, r.seq, kind, extra);
+    if (eps.some((e) => e.id === id) || known.live.has(id) || known.purged.has(id)) return;
     eps.push({
       id, repo: name, issueKey: ctx.issueKey, runId: r.runId || ctx.runId, stage, attempt, kind, signature, detail: cleanDetail(detail, sensors, max),
       resolution: null, tier: ctx.tier, packs: ctx.packs, source: { audit: ctx.issueKey, seq: r.seq, hash: r.hash }, requestedBy: ctx.requestedBy,
@@ -146,8 +140,8 @@ export function captureEpisodes(repo: string, auditPath: string, ctx: RunContext
           break;
         }
         const reason = String(r.reason ?? "");
-        const cat = denialCategory(reason);
-        const key = guardKey(reason, (r.input as Record<string, unknown>) ?? {});
+        const cat = denialCategory(reason, typeof r.category === "string" ? r.category : undefined);
+        const key = r.type === "tool.denied" ? String(r.tool ?? "other") : guardKey(reason, (r.input as Record<string, unknown>) ?? {});
         episode(r, "guard_block", stage, `${stage}:guard_block:${cat}:${key}`, `${r.tool}: ${reason}`, "", c.attempt[stage]);
         break;
       }
@@ -171,7 +165,7 @@ export function captureEpisodes(repo: string, auditPath: string, ctx: RunContext
         const gStage = ctx.gateStage[gate] ?? gate;
         if (r.status === "rejected") {
           const h = sha256(String(r.comment ?? "")).slice(0, 8);
-          episode(r, "gate_rejected", gStage, `${gStage}:gate_rejected:${gate}:${h}`, `The ${gate} gate was rejected by a reviewer. The comment is kept only as hash ${h}; read it in Jira.`, "", undefined, gate);
+          episode(r, "gate_rejected", gStage, `${gStage}:gate_rejected:${gate}:${h}`, `The ${gate} gate was rejected by a reviewer. The comment is kept only as hash ${h}; read it in Jira.`, `${gate}:${h}:${String(r.by ?? "")}`, undefined, gate);
         } else if (r.status === "approved") {
           resolve((o) => o.kind === "gate_rejected" && o.gate === gate, () => "approved_after_rework", r);
         }
@@ -222,7 +216,7 @@ export function captureEpisodes(repo: string, auditPath: string, ctx: RunContext
   const written = store.add(eps);
   for (const x of later) store.resolve(x.of, x.res);
   for (const id of written) onWrite?.(id);
-  cursors[ctx.issueKey] = c;
+  cursors[cKey] = c;
   mkdirSync(memoryDir(repo), { recursive: true });
   writeFileSync(cursorPath(repo), JSON.stringify(cursors, null, 2));
   return { written, resolved: resolutions.map((x) => x.of) };

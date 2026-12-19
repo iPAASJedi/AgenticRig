@@ -25,7 +25,7 @@ Not for choices the conventions already make.
 
 Status: Proposed
 Date: 2026-12-13
-Work item: MYHLTH-42
+Work item: PROJ-42
 
 ## Context
 The forces at play: the problem, constraints, requirements (with ids) and facts that make a decision necessary. Neutral, no solution yet.

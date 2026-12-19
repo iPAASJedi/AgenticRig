@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
+import { withFileLock } from "../util/lock.js";
 
 export interface AuditEvent {
   type: string;
@@ -50,15 +51,17 @@ export class AuditLog {
   }
 
   write(event: AuditEvent): void {
-    // Several writers may share one log (a run and an approval, reflection and lesson decisions): chain to the real last record.
-    if ((existsSync(this.path) ? statSync(this.path).size : 0) !== this.size) this.sync();
-    const base = { ...event, seq: this.seq + 1, at: new Date().toISOString(), prevHash: this.prevHash };
-    const record: AuditRecord = { ...base, hash: digest(base) };
-    const line = JSON.stringify(record) + "\n";
-    appendFileSync(this.path, line);
-    this.seq = record.seq;
-    this.prevHash = record.hash;
-    this.size += Buffer.byteLength(line);
+    // Several writers may share one log (a run and an approval, reflection and lesson decisions): lock and chain to the real last record.
+    withFileLock(`${this.path}.lock`, () => {
+      if ((existsSync(this.path) ? statSync(this.path).size : 0) !== this.size) this.sync();
+      const base = { ...event, seq: this.seq + 1, at: new Date().toISOString(), prevHash: this.prevHash };
+      const record: AuditRecord = { ...base, hash: digest(base) };
+      const line = JSON.stringify(record) + "\n";
+      appendFileSync(this.path, line);
+      this.seq = record.seq;
+      this.prevHash = record.hash;
+      this.size += Buffer.byteLength(line);
+    });
   }
 
   /** Returns the first broken sequence number, or null when the chain is intact. */

@@ -122,6 +122,7 @@ export class JiraClient {
       method,
       headers: { Authorization: this.auth, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -185,7 +186,8 @@ export class JiraClient {
 
   /** Issues whose parent is the given epic. */
   async children(epicKey: string, maxResults = 50): Promise<{ key: string; summary: string; status: string }[]> {
-    return this.searchIssues(`parent = ${epicKey} ORDER BY created ASC`, maxResults);
+    const safeKey = epicKey.replace(/["\\]/g, "");
+    return this.searchIssues(`parent = "${safeKey}" ORDER BY created ASC`, maxResults);
   }
 
   async createIssue(fields: Record<string, unknown>): Promise<{ id: string; key: string }> {

@@ -1,14 +1,15 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import picomatch from "picomatch";
 import { allProtectedPaths, allReadOnlyPaths, rolePrompt, type LoadedConfig, type PatternSensor } from "../config/load.js";
-import type { MemoryConfig } from "../config/schema.js";
+import type { LessonTarget, MemoryConfig } from "../config/schema.js";
 import type { AgentRunner } from "../agents/runner.js";
-import { injectionSignals, screenInput, fence } from "../guards/untrusted.js";
+import { injectionSignals, redact, screenInput, fence } from "../guards/untrusted.js";
 import { GitHubRepo } from "../integrations/github/client.js";
 import type { JiraClient } from "../integrations/jira/client.js";
 import { git } from "../util/exec.js";
-import { loadLessons, proposeLesson, updateLesson, type Lesson } from "./lessons.js";
+import { expireDue, loadLessons, proposeLesson, updateLesson, type Lesson } from "./lessons.js";
 import { MEMORY_SEARCH_TOOL, memoryMcpServer } from "./mcp.js";
 import { repoName } from "./recorder.js";
 import { aggregate, lessonsDir, memoryAudit, memoryDir, MemoryStore, type Episode, type EpisodeKind } from "./store.js";
@@ -46,6 +47,44 @@ export function forbiddenReasons(text: string): string[] {
 /** Lines a diff adds, which is what a suggested change would put into guidance. */
 const addedLines = (diff: string) => diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n");
 
+/** Lines a diff removes. */
+const removedLines = (diff: string) => diff.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---")).map((l) => l.slice(1)).join("\n");
+
+/** Allowed file globs per lesson target so a suggestedChange diff cannot patch unrelated or sensitive files. */
+const TARGET_FILE_GLOBS: Record<Exclude<LessonTarget, "memory-only">, string[]> = {
+  "claude-md": ["CLAUDE.md", "**/CLAUDE.md", "AGENTS.md", "**/AGENTS.md"],
+  config: ["agenticrig.config.yaml"],
+  skill: ["**/SKILL.md", "packs/**/skills/**"],
+  sensor: ["agenticrig.config.yaml", "packs/**/agenticrig-pack.json", "packs/**/*.ts", "packs/**/*.js"],
+};
+
+const GUARDRAIL_KEYS = /\b(protectedPaths|readOnlyPaths|inputScreening|raiseRiskOnInjectionSignals|gates|sensors|writeScope|twoApproversForTier|approvers|patternSensors|contentValidators)\b/i;
+
+/** Parse target file paths from unified diff headers (`--- a/...`, `+++ b/...`) and validate them against the lesson target. */
+export function validateDiffForTarget(diff: string, target: LessonTarget): string | null {
+  if (target === "memory-only") return null;
+  const paths: string[] = [];
+  for (const line of diff.split("\n")) {
+    const m = line.match(/^(?:---|\+\+\+)\s+(?:[ab]\/)?(.+?)(?:\t.*)?$/);
+    if (!m) continue;
+    const p = m[1].trim();
+    if (p === "/dev/null") continue;
+    paths.push(p);
+  }
+  const unique = [...new Set(paths)];
+  if (!unique.length) return `suggestedChange must be a unified diff naming target files (--- a/... and +++ b/...)`;
+  const allowed = TARGET_FILE_GLOBS[target];
+  for (const p of unique) {
+    if (p.startsWith("/") || /(^|\/)\.\.(\/|$)/.test(p) || p.includes("\\")) return `suggestedChange targets an invalid path "${p}"`;
+    if (picomatch.isMatch(p, [".git/**", ".env", ".env.*", ".agenticrig/**"], { dot: true })) return `suggestedChange targets a protected path "${p}"`;
+    if (!picomatch.isMatch(p, allowed, { dot: true })) return `suggestedChange touches "${p}", which does not match target "${target}" (allowed: ${allowed.join(", ")})`;
+  }
+  if ((target === "config" || target === "sensor") && GUARDRAIL_KEYS.test(removedLines(diff))) {
+    return "suggestedChange removes guardrail, sensor, gate or protected-path lines from configuration";
+  }
+  return null;
+}
+
 const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9]+/g) ?? []);
 export function tokenOverlap(a: string, b: string): number {
   const A = words(a), B = words(b);
@@ -55,6 +94,8 @@ export function tokenOverlap(a: string, b: string): number {
   return n / (A.size + B.size - n);
 }
 
+export const MAX_CANDIDATES = 10;
+
 /** Signatures that repeat enough to learn from, and are not already covered by a lesson. */
 export function selectCandidates(episodes: Episode[], lessons: Lesson[], cfg: MemoryConfig["reflection"]): Candidate[] {
   const covered = new Set(lessons.filter((l) => ["proposed", "active", "promoted"].includes(l.state)).flatMap((l) => l.signatures));
@@ -63,6 +104,8 @@ export function selectCandidates(episodes: Episode[], lessons: Lesson[], cfg: Me
     .filter((s) => !covered.has(s.signature) && s.kind !== "input_finding")
     .filter((s) => (s.count >= cfg.minOccurrences && s.runs.length >= cfg.minRuns) || (["gate_rejected", "escalation"].includes(s.kind) && s.count >= 2))
     .sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature))
+    // At most ten per reflection, most frequent first, so the session and its prompt stay small; the rest wait for the next run.
+    .slice(0, MAX_CANDIDATES)
     .map((s) => ({
       signature: s.signature, stage: s.stage, kind: s.kind, count: s.count, runs: s.runs.length,
       evidence: episodes.filter((e) => e.signature === s.signature).map((e) => e.id).slice(-20),
@@ -114,6 +157,10 @@ export function validateDraft(d: LessonDraftOut, cand: Candidate | undefined, ct
   if (!ctx.cfg.lessons.targets.includes(d.target as MemoryConfig["lessons"]["targets"][number])) return { reason: `target ${d.target} is not allowed (memory.lessons.targets)` };
   const change = d.suggestedChange?.trim() ?? "";
   if (d.target !== "memory-only" && !change) return { reason: `target ${d.target} needs a suggested change (a unified diff)` };
+  if (d.target !== "memory-only") {
+    const diffErr = validateDiffForTarget(change, d.target as LessonTarget);
+    if (diffErr) return { reason: `forbidden lesson (${diffErr})`, forbidden: ["diff-target"] };
+  }
   const texts = [statement, addedLines(change)].join("\n");
   const hits = screenInput(texts, ctx.sensors);
   if (hits.length) return { reason: `possible sensitive data (${[...new Set(hits.map((h) => h.sensor))].join(", ")})` };
@@ -186,6 +233,7 @@ export async function reflect(d: ReflectDeps): Promise<ReflectResult> {
   const cfg = d.lc.config.memory;
   const store = new MemoryStore(d.repo);
   const episodes = store.episodes();
+  expireDue(d.repo);
   const existing = loadLessons(d.repo).lessons.map((x) => x.lesson);
   const candidates = selectCandidates(episodes, existing, cfg.reflection);
   const audit = memoryAudit(d.repo);
@@ -248,9 +296,10 @@ async function postProposals(d: ReflectDeps, ls: Lesson[], byEp: Map<string, Epi
     }),
     "Decide with: agenticrig lessons approve|reject <ID> --by <name> [--comment \"...\"]. Details: agenticrig lessons show <ID>.",
   ].join("\n");
-  d.log(text.replace(/^\[AgenticRig\] /, ""));
+  const { text: safeText } = redact(text, d.sensors);
+  d.log(safeText.replace(/^\[AgenticRig\] /, ""));
   if (!issue || !d.jira || d.dryRun) return;
-  try { await d.jira.addComment(issue, text); } catch (e) { d.log(`  (Could not post proposals on ${issue}: ${e})`); }
+  try { await d.jira.addComment(issue, safeText); } catch (e) { d.log(`  (Could not post proposals on ${issue}: ${e})`); }
 }
 
 /**
@@ -260,6 +309,11 @@ async function postProposals(d: ReflectDeps, ls: Lesson[], byEp: Map<string, Epi
  */
 export async function promoteLesson(repo: string, l: Lesson, o: { github?: GitHubRepo; defaultBranch: string; dryRun: boolean; log: (m: string) => void }): Promise<string | undefined> {
   if (l.target === "memory-only" || !l.suggestedChange) return undefined;
+  const diffErr = validateDiffForTarget(l.suggestedChange, l.target);
+  if (diffErr) {
+    o.log(`  Promotion blocked for ${l.id}: ${diffErr}.`);
+    return undefined;
+  }
   const patch = join(lessonsDir(repo), `${l.id}.patch`);
   writeFileSync(patch, l.suggestedChange.endsWith("\n") ? l.suggestedChange : `${l.suggestedChange}\n`);
   if (o.dryRun || !o.github) { o.log(`  Suggested change saved: ${patch}. Apply it in a normal pull request.`); return undefined; }

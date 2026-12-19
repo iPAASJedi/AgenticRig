@@ -8,7 +8,7 @@ import { taskPrompt } from "../src/orchestrator/prompt.js";
 import type { RunState } from "../src/orchestrator/state.js";
 import { HARNESS_ROOT } from "./helpers.js";
 
-const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+const lc = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
 const read = (p: string) => readFileSync(`${HARNESS_ROOT}${p}`, "utf8");
 
 test("every role prompt names every field its stage must return", () => {

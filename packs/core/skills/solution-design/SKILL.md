@@ -17,7 +17,7 @@ Specify what other code and tests will call, before how it works:
 
 - Functions and interfaces: names, parameters, return types, errors.
 - HTTP: an OpenAPI fragment with paths, request and response schemas, status codes and the error format.
-- FHIR: resource types, profiles, search parameters, and the OperationOutcome returned on errors.
+- Domain schemas/profiles (when a vertical pack applies): resource types, profiles, search parameters, and error payloads.
 - Events and messages: name, schema, producer, consumers, ordering and delivery guarantees.
 
 ## Data changes

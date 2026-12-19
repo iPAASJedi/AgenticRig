@@ -16,8 +16,16 @@ interface Rec { type: string; at: string; [k: string]: unknown }
 const readJsonl = (p: string): Rec[] => (existsSync(p) ? readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec) : []);
 
 function runAudits(repo: string): { key: string; path: string }[] {
-  const d = join(repo, ".agenticrig", "runs");
-  return existsSync(d) ? readdirSync(d).map((key) => ({ key, path: join(d, key, "audit.jsonl") })).filter((x) => existsSync(x.path)) : [];
+  const out: { key: string; path: string }[] = [];
+  for (const kind of ["runs", "plans"] as const) {
+    const d = join(repo, ".agenticrig", kind);
+    if (!existsSync(d)) continue;
+    for (const key of readdirSync(d)) {
+      const path = join(d, key, "audit.jsonl");
+      if (existsSync(path)) out.push({ key: kind === "plans" ? `plan:${key}` : key, path });
+    }
+  }
+  return out;
 }
 
 export interface VerifyReport { ok: boolean; lines: string[]; flagged: { id: string; sensor: string }[] }
@@ -43,20 +51,34 @@ export function verifyMemory(repo: string, sensors: PatternSensor[]): VerifyRepo
   const tmp = cleanTmp(repo);
   if (tmp.length) lines.push(`warn  removed ${tmp.length} leftover .tmp file(s) from interrupted lesson writes`);
   const { live, purged } = store.knownIds();
+  const retiredSegments = new Set<string>();
+  for (const r of readJsonl(memoryAuditPath(repo))) {
+    if (r.type === "memory.retention" && Array.isArray(r.removed)) for (const segFile of r.removed) retiredSegments.add(String(segFile));
+  }
   let writes = 0;
+  let retiredCount = 0;
   const missing: string[] = [];
   for (const { key, path } of runAudits(repo)) {
-    for (const r of readJsonl(path).filter((x) => x.type === "memory.write")) {
+    const auditRecs = readJsonl(path);
+    for (const r of auditRecs) {
+      if (r.type === "memory.retention" && Array.isArray(r.removed)) for (const segFile of r.removed) retiredSegments.add(String(segFile));
+    }
+    for (const r of auditRecs.filter((x) => x.type === "memory.write")) {
       writes++;
       const id = String(r.id);
-      if (!live.has(id) && !purged.has(id)) missing.push(`${key}: ${id}`);
+      if (live.has(id) || purged.has(id)) continue;
+      const segFile = typeof r.at === "string" ? `${r.at.slice(0, 7)}.jsonl` : "";
+      if (segFile && retiredSegments.has(segFile)) { retiredCount++; continue; }
+      missing.push(`${key}: ${id}`);
     }
   }
   if (missing.length) { ok = false; lines.push(`FAIL  ${missing.length} memory.write record(s) have no episode in the store (deleted outside purge?): ${missing.slice(0, 5).join("; ")}`); }
-  else lines.push(`ok    run audit logs: ${writes} memory.write record(s), all in the store or purged with a tombstone`);
-  const flagged = store.allEpisodes().flatMap((e) => screenInput(`${e.signature}\n${e.detail}`, sensors).map((h) => ({ id: e.id, sensor: h.sensor })));
-  if (flagged.length) { ok = false; lines.push(`FAIL  rescan: ${flagged.length} stored episode(s) match a sensor now (${[...new Set(flagged.map((f) => f.sensor))].join(", ")}). Remove them with agenticrig memory purge --run <id> or --signature <sig>.`); }
-  else lines.push("ok    rescan: no stored episode matches the current sensors");
+  else lines.push(`ok    run audit logs: ${writes} memory.write record(s), all in the store, purged with a tombstone${retiredCount ? `, or expired via retention (${retiredCount})` : ""}`);
+  const flaggedEpisodes = store.allEpisodes().flatMap((e) => screenInput(`${e.signature}\n${e.detail}`, sensors).map((h) => ({ id: e.id, sensor: h.sensor })));
+  const flaggedLessons = lessons.flatMap(({ lesson: l }) => screenInput(`${l.statement}\n${l.suggestedChange}`, sensors).map((h) => ({ id: l.id, sensor: h.sensor })));
+  const flagged = [...flaggedEpisodes, ...flaggedLessons];
+  if (flagged.length) { ok = false; lines.push(`FAIL  rescan: ${flagged.length} stored memory record(s) match a sensor now (${[...new Set(flagged.map((f) => f.sensor))].join(", ")}). Remove them with agenticrig memory purge --run <id> | --signature <sig> | --lesson <ID>.`); }
+  else lines.push("ok    rescan: no stored episode or lesson matches the current sensors");
   return { ok, lines, flagged };
 }
 
@@ -65,7 +87,12 @@ export function verifyMemory(repo: string, sensors: PatternSensor[]): VerifyRepo
  * snapshot and the recorded scope, and say whether they match what was recorded.
  */
 export function explainStage(repo: string, issueKey: string, stage: string, cfg: MemoryConfig, sensors: PatternSensor[]): string {
-  const audit = readJsonl(join(repo, ".agenticrig", "runs", issueKey, "audit.jsonl"));
+  const runAuditPath = join(repo, ".agenticrig", "runs", issueKey, "audit.jsonl");
+  const planAuditPath = join(repo, ".agenticrig", "plans", issueKey, "audit.jsonl");
+  const auditPath = existsSync(runAuditPath) && readJsonl(runAuditPath).some((r) => r.type === "memory.read" && r.stage === stage)
+    ? runAuditPath
+    : existsSync(planAuditPath) ? planAuditPath : runAuditPath;
+  const audit = readJsonl(auditPath);
   const reads = audit.filter((r) => r.type === "memory.read" && r.stage === stage);
   if (!reads.length) return `No memory was shown to the ${stage} stage of ${issueKey} (memory off, or the stage has not run with memory on).`;
   const read = reads[reads.length - 1];

@@ -52,6 +52,30 @@ export interface AgentRunner {
   run(req: StageRequest): Promise<StageResponse>;
 }
 
+/** Harness integration secrets that stage agents must never inherit in their subprocess environment. */
+const HARNESS_SECRET_VARS = new Set([
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "JIRA_API_TOKEN",
+  "JIRA_EMAIL",
+  "JIRA_BASE_URL",
+  "CONFLUENCE_API_TOKEN",
+  "CONFLUENCE_EMAIL",
+  "CONFLUENCE_BASE_URL",
+  "AGENTICRIG_ENV_SOURCES",
+]);
+
+/** Build the subprocess environment for an agent session, stripping harness integration credentials. */
+export function sanitizeAgentEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (HARNESS_SECRET_VARS.has(k)) continue;
+    out[k] = v;
+  }
+  out.CLAUDE_AGENT_SDK_CLIENT_APP = "agenticrig/0.1.0";
+  return out;
+}
+
 /** Runs one stage as one scoped Claude Agent SDK session. */
 export class SdkAgentRunner implements AgentRunner {
   async run(req: StageRequest): Promise<StageResponse> {
@@ -74,7 +98,7 @@ export class SdkAgentRunner implements AgentRunner {
         // Base tool set and auto-approved tools are the same list: least privilege per stage.
         // The Skill tool is added only when the stage has skills; the skills option below is the allow-list.
         tools: [...req.stage.tools, ...(req.skills?.length ? ["Skill"] : [])],
-        allowedTools: [...req.stage.tools, ...req.extraAllowedTools],
+        allowedTools: [...req.stage.tools, ...(req.skills?.length ? ["Skill"] : []), ...req.extraAllowedTools],
         skills: req.skills ?? [],
         // Anything not pre-approved is denied rather than prompting: runs are headless.
         // Every call that is allowed still passes the PreToolUse guard (see guards/hooks.ts).
@@ -85,7 +109,7 @@ export class SdkAgentRunner implements AgentRunner {
         // Load the target repo's CLAUDE.md and project rules: the repo's own guides.
         settingSources: ["project"],
         outputFormat: { type: "json_schema", schema: req.outputSchema },
-        env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "agenticrig/0.1.0" },
+        env: sanitizeAgentEnv(process.env),
       },
     });
 

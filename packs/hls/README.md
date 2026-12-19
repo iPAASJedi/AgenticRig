@@ -33,7 +33,7 @@ Any `.json` or `.ndjson` file containing `"resourceType"` is treated as FHIR R4 
 | --- | --- | --- |
 | Guard (before a write) | Built-in checks on the whole file as it would be after the Write, Edit or MultiEdit. Only errors the write would add block it, so agents can still edit files that already had problems. | Every write, in every stage |
 | Sensor `fhir-r4` | The same checks on every changed FHIR file, then `$validate` and the official validator if they are configured | End of the test and build stages (the pack adds it) |
-| CLI | `agenticrig validate-fhir <file...> [--server URL] [--jar PATH] [--profile URL] [--ig pkg#ver] [--json]` | On demand; `--json` prints an OperationOutcome |
+| CLI | `agenticrig pack hls validate-fhir <file...> [--server URL] [--jar PATH] [--profile URL] [--ig pkg#ver] [--json]` | On demand; `--json` prints an OperationOutcome |
 | Risk rule | Work labelled `fhir`, `interoperability` or `smart-on-fhir`, or whose summary mentions FHIR or US Core, is at least **medium risk** (spec gate) | Intake |
 | Skill | `fhir-r4-validation` | Every agent session |
 
@@ -41,7 +41,7 @@ The built-in checks follow the R4 JSON rules, the aspects on R4's validation pag
 
 They do not check terminology, profiles, slicing or most FHIRPath invariants. For that, add one or both:
 
-- **Official HL7 validator.** Run `scripts/install-fhir-validator.sh` (needs Java 11+), then set `FHIR_VALIDATOR_JAR` in `.env`. To validate against an implementation guide, list it on the sensor in the project config: `fhir-r4: { type: builtin, name: fhir-r4, igs: ["hl7.fhir.us.core#6.1.0"] }`. Its default terminology server is the public tx.fhir.org; set `FHIR_TX=n/a` or point it at your own server for anything that is not synthetic.
+- **Official HL7 validator.** Run `packs/hls/scripts/install-fhir-validator.sh` (needs Java 11+), then set `FHIR_VALIDATOR_JAR` in `.env`. To validate against an implementation guide, list it on the sensor in the project config: `fhir-r4: { type: pack, name: fhir-r4, options: { igs: ["hl7.fhir.us.core#6.1.0"] } }`. Its default terminology server is the public tx.fhir.org; set `FHIR_TX=n/a` or point it at your own server for anything that is not synthetic.
 - **A FHIR server's `$validate`.** Set `FHIR_VALIDATE_URL` to an R4 base URL (and `profile` on the sensor if needed). The server returns 200 with an OperationOutcome whether or not the resource is valid; `error` and `fatal` issues fail the sensor. A 4xx or 5xx means validation could not be performed, and the sensor fails rather than assume the resource is valid. The whole resource is sent, so use a server you control.
 
 The HIPAA transport sensor allows `http://` namespace URIs such as `http://loinc.org` and `http://hl7.org/fhir/...`: in FHIR they are identifiers, not endpoints.

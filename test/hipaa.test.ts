@@ -13,7 +13,7 @@ import { HARNESS_ROOT } from "./helpers.js";
 const dir = mkdtempSync(join(tmpdir(), "hls-"));
 const base = (await import("node:fs")).readFileSync(`${HARNESS_ROOT}agenticrig.config.yaml`, "utf8");
 writeFileSync(join(dir, "agenticrig.config.yaml"), base.replace(/packs:\n(.|\n)*$/, "packs:\n  - packs/core\n  - packs/hls\n"));
-const lc = loadConfig(join(dir, "agenticrig.config.yaml"));
+const lc = await loadConfig(join(dir, "agenticrig.config.yaml"));
 const hls = lc.packs.find((p) => p.name === "hls")!;
 
 const policy: StagePolicy = {

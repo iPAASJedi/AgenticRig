@@ -6,6 +6,7 @@ import { harnessDir } from "../orchestrator/state.js";
 import type { GateState, StageState } from "../orchestrator/state.js";
 import type { PlanOutputs } from "./types.js";
 import type { PageRef } from "../integrations/confluence/client.js";
+import type { MemorySnapshot } from "../memory/retrieve.js";
 
 export type PlanGateId = "requirements" | "epic" | "backlog";
 export const PLAN_GATES: PlanGateId[] = ["requirements", "epic", "backlog"];
@@ -39,6 +40,8 @@ export interface PlanState {
     links: string[];
     summaryCommentAt?: string;
   };
+  /** Agent memory this plan recalls from: pinned at plan start so every stage sees the same memory. */
+  memory?: { snapshot: MemorySnapshot; snapshots?: MemorySnapshot[] };
   /** Confluence pages the harness keeps for this epic. */
   confluence?: { epic?: PageRef; stories?: PageRef; storyPages?: Record<string, PageRef> };
   startedAt: string;

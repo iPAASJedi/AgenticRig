@@ -65,7 +65,7 @@ test("after the release stage, the release notes are committed and pushed to the
   writeFileSync(join(repo, "docs", "agenticrig", "X-1", "release-notes.md"), "# Release notes\n\n## Rollback\n\nSet MATCHER=legacy.\n");
   mkdirSync(join(repo, ".agenticrig", "runs", "X-1"), { recursive: true });
   writeFileSync(join(repo, ".agenticrig", "runs", "X-1", "state.json"), "{}");
-  const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+  const lc = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
   const logs: string[] = [];
   const orch = new Orchestrator(lc, { runner: new DryRunRunner("X-1"), gate: new AutoApproveGate(), repo, dryRun: false, github: {} as never, log: (m) => logs.push(m) });
   (orch as unknown as { audit: unknown }).audit = new AuditLog(join(repo, ".agenticrig", "runs", "X-1", "audit.jsonl"));

@@ -3,9 +3,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
+import { loadPackPlugin, type ContentValidator, type PackPlugin, type PackSensorRunner } from "../packs/plugin.js";
 import { Config, PlanStageId, RiskRule, SensorDef, StageId } from "./schema.js";
 
-/** A pattern sensor contributed by a pack, e.g. the HLS pack's PHI detector. */
+/** A pattern sensor contributed by a pack (e.g. regulated identifiers, compliance rules). */
 export const PatternSensor = z.object({
   name: z.string(),
   description: z.string(),
@@ -22,17 +23,19 @@ export type PatternSensor = z.infer<typeof PatternSensor>;
 export const PackManifest = z.object({
   name: z.string(),
   description: z.string().default(""),
+  /** Optional relative path to a PackPlugin ESM entry point (e.g. "dist/index.js"). */
+  plugin: z.string().optional(),
   patternSensors: z.array(PatternSensor).default([]),
   protectedPaths: z.array(z.string()).default([]),
   /** Paths agents may read but never write (guidance and pipeline configuration). */
   readOnlyPaths: z.array(z.string()).default([]),
-  /** Risk rules added to the config's own rules, e.g. a compliance pack marking PHI work high risk. */
+  /** Risk rules added to the config's own rules, e.g. a compliance pack marking regulated work high risk. */
   riskRules: z.array(RiskRule).default([]),
-  /** Structural validators run on file content before it is written, e.g. "fhir-r4". */
-  contentValidators: z.array(z.enum(["fhir-r4"])).default([]),
+  /** Structural validator ids registered by this pack's plugin, run on file content before it is written. */
+  contentValidators: z.array(z.string()).default([]),
   /** Sensor definitions the pack adds. A sensor of the same name in the config wins. */
   sensors: z.record(z.string(), SensorDef).default({}),
-  /** Sensors the pack appends to stages, e.g. { "build": ["fhir-r4"] }. */
+  /** Sensors the pack appends to stages, e.g. { "build": ["my-validator"] }. */
   stageSensors: z.partialRecord(StageId, z.array(z.string())).default({}),
   /**
    * Skills the pack gives each stage, by stage id (delivery or planning); "*" means every stage.
@@ -40,8 +43,8 @@ export const PackManifest = z.object({
    */
   stageSkills: z.record(z.string(), z.array(z.string())).default({}),
   /**
-   * Controls the released software must keep in production, e.g. no patient data in logs. The delivery
-   * report lists them with the check that covered each before release and what production must do.
+   * Controls the released software must keep in production. The delivery report lists them with
+   * the check that covered each before release and what production must do.
    * checkedBy names sensors or pattern sensors, or "release-notes:<word>" for a release-notes section.
    */
   runtimeGuardrails: z.array(z.object({
@@ -51,13 +54,22 @@ export const PackManifest = z.object({
     checkedBy: z.array(z.string()).default([]),
     inProduction: z.string(),
   })).default([]),
-  /** Planning rules the pack adds, e.g. NFR categories every epic must address. */
-  planning: z.object({ requiredNfrCategories: z.array(z.string()).default([]) }).default({ requiredNfrCategories: [] }),
+  /** Planning rules the pack adds, e.g. NFR categories and domain standards every epic must address. */
+  planning: z.object({
+    requiredNfrCategories: z.array(z.string()).default([]),
+    measurableStandards: z.array(z.string()).default([]),
+  }).default({ requiredNfrCategories: [], measurableStandards: [] }),
 });
 export type PackManifest = z.infer<typeof PackManifest>;
 
 /** The harness install itself (two levels up from src/config or dist/config). */
 export const HARNESS_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+export interface LoadedPackPlugin {
+  pack: string;
+  dir: string;
+  plugin: PackPlugin;
+}
 
 export interface LoadedConfig {
   config: Config;
@@ -66,6 +78,12 @@ export interface LoadedConfig {
   /** Absolute paths of enabled packs. */
   packPaths: string[];
   packs: PackManifest[];
+  /** Loaded code plugins contributed by enabled packs. */
+  plugins: LoadedPackPlugin[];
+  /** Structural pre-write validators enabled by the loaded packs. */
+  contentValidators: ContentValidator[];
+  /** Custom post-stage sensors registered by the loaded packs, keyed by sensor name. */
+  packSensors: Record<string, PackSensorRunner>;
   /** Every skill the enabled packs ship. */
   skills: SkillInfo[];
 }
@@ -113,7 +131,7 @@ function interpolate(value: unknown, ctx: Record<string, unknown>): unknown {
   return value;
 }
 
-export function loadConfig(configPath: string): LoadedConfig {
+export async function loadConfig(configPath: string): Promise<LoadedConfig> {
   const abs = resolve(configPath);
   if (!existsSync(abs)) throw new Error(`Config not found: ${abs}`);
   const raw = parse(readFileSync(abs, "utf8")) as Record<string, unknown>;
@@ -122,13 +140,39 @@ export function loadConfig(configPath: string): LoadedConfig {
 
   const packPaths: string[] = [];
   const packs: PackManifest[] = [];
+  const plugins: LoadedPackPlugin[] = [];
+  const validatorRegistry = new Map<string, ContentValidator>();
+  const packSensors: Record<string, PackSensorRunner> = {};
+
   for (const p of config.packs) {
     const packDir = resolveAsset(root, p);
     const manifestPath = join(packDir, "agenticrig-pack.json");
     if (!existsSync(manifestPath)) throw new Error(`Pack manifest missing: ${manifestPath}`);
-    packs.push(PackManifest.parse(JSON.parse(readFileSync(manifestPath, "utf8"))));
+    const manifest = PackManifest.parse(JSON.parse(readFileSync(manifestPath, "utf8")));
+    packs.push(manifest);
     packPaths.push(packDir);
+    if (manifest.plugin) {
+      const plugin = await loadPackPlugin(packDir, manifest.plugin);
+      plugins.push({ pack: manifest.name, dir: packDir, plugin });
+      for (const v of plugin.contentValidators ?? []) validatorRegistry.set(v.id, v);
+      for (const s of plugin.sensors ?? []) packSensors[s.name] = s;
+    }
   }
+
+  // Validate every contentValidator id declared by enabled packs exists in a loaded plugin.
+  const contentValidators: ContentValidator[] = [];
+  const seenValidators = new Set<string>();
+  for (const pk of packs) {
+    for (const id of pk.contentValidators) {
+      const impl = validatorRegistry.get(id);
+      if (!impl) throw new Error(`Pack ${pk.name}: contentValidator "${id}" is not registered by any loaded pack plugin.`);
+      if (!seenValidators.has(id)) {
+        seenValidators.add(id);
+        contentValidators.push(impl);
+      }
+    }
+  }
+
   const skills = packs.flatMap((pk, i) => packSkills(packPaths[i], pk.name));
   // Every skill reference must exist, so a typo fails at load time instead of silently hiding guidance.
   const known = new Set(skills.flatMap((s) => [s.name, s.qualified]));
@@ -141,11 +185,14 @@ export function loadConfig(configPath: string): LoadedConfig {
     ...Object.entries(config.planning.skills).flatMap(([st, names]) => (names ?? []).map((n): [string, string] => [n, `planning stage ${st}`])),
   ];
   for (const [n, where] of refs) if (!known.has(n)) throw new Error(`Unknown skill "${n}" (${where}). Enabled packs ship: ${skills.map((s) => s.name).join(", ") || "none"}.`);
+
   // Packs may only raise risk: their "low" rules are ignored, and the highest matching rule wins.
   config.risk.rules.push(...packs.flatMap((p) => p.riskRules).filter((r) => r.tier !== "low"));
   for (const pack of packs) {
     for (const c of pack.planning.requiredNfrCategories) if (!config.planning.requiredNfrCategories.includes(c)) config.planning.requiredNfrCategories.push(c);
+    for (const s of pack.planning.measurableStandards) if (!config.planning.measurableStandards.includes(s)) config.planning.measurableStandards.push(s);
   }
+
   // Packs add sensors to stages; they never remove or redefine the config's own.
   for (const pack of packs) {
     for (const [name, def] of Object.entries(pack.sensors)) config.sensors[name] ??= def;
@@ -153,12 +200,30 @@ export function loadConfig(configPath: string): LoadedConfig {
       for (const name of pack.stageSensors[st.id] ?? []) if (!st.sensors.includes(name)) st.sensors.push(name);
     }
   }
-  return { config, root, packPaths, packs, skills };
+
+  // Every pack sensor referenced by config.sensors must be registered by a loaded plugin.
+  for (const [sensorId, def] of Object.entries(config.sensors)) {
+    if (def.type === "pack" && !packSensors[def.name]) {
+      throw new Error(`Sensor "${sensorId}" requires pack sensor "${def.name}", which is not registered by any enabled pack plugin.`);
+    }
+  }
+
+  return { config, root, packPaths, packs, plugins, contentValidators, packSensors, skills };
+}
+
+/** Load one pack's manifest and optional code plugin by path or pack folder name (for `agenticrig pack <name> <cmd>`). */
+export async function loadSinglePack(configRoot: string, packRef: string): Promise<{ dir: string; manifest: PackManifest; plugin?: PackPlugin }> {
+  const candidates = isAbsolute(packRef) ? [packRef] : [resolveAsset(configRoot, packRef), resolveAsset(configRoot, join("packs", packRef))];
+  const dir = candidates.find((d) => existsSync(join(d, "agenticrig-pack.json")));
+  if (!dir) throw new Error(`Pack not found: ${packRef}`);
+  const manifest = PackManifest.parse(JSON.parse(readFileSync(join(dir, "agenticrig-pack.json"), "utf8")));
+  const plugin = manifest.plugin ? await loadPackPlugin(dir, manifest.plugin) : undefined;
+  return { dir, manifest, plugin };
 }
 
 /**
  * Prompts and packs are looked up next to the config first, then in the harness. A target
- * repo's config can therefore say "prompts/intake.md" or "packs/hls" and use the harness
+ * repo's config can therefore say "prompts/intake.md" or "packs/core" and use the harness
  * defaults, or ship its own file at that path to override one.
  */
 export function resolveAsset(configRoot: string, p: string): string {
@@ -198,4 +263,4 @@ export function skillsFor(lc: LoadedConfig, stage: string): SkillInfo[] {
 }
 
 /** Content validators enabled by any pack. */
-export const allContentValidators = (lc: LoadedConfig): string[] => [...new Set(lc.packs.flatMap((p) => p.contentValidators))];
+export const allContentValidators = (lc: LoadedConfig): ContentValidator[] => lc.contentValidators;

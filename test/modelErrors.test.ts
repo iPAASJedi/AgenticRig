@@ -25,7 +25,7 @@ test("ANTHROPIC_CUSTOM_HEADERS is parsed the way Claude Code reads it", () => {
 
 test("a model access error stops the run at once, and the next run resumes the stage", async () => {
   const repo = tempRepo();
-  const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+  const lc = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
   let calls = 0;
   const failing: AgentRunner = { run: async (r: StageRequest) => { calls++; return { ok: false, sessionId: "s", costUsd: 0, turns: 0, text: "", denials: [], error: WS }; } };
   const s = await new Orchestrator(lc, { runner: failing, gate: new AutoApproveGate(), repo, dryRun: true, log: () => {} }).run("MA-1");

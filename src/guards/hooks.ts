@@ -37,7 +37,9 @@ export function buildHooks(ctx: HookContext): Partial<Record<HookEvent, HookCall
     const decision = evaluateToolCall(input.tool_name, toolInput, ctx.policy);
     ctx.audit.write({
       type: "tool.pre", runId: ctx.runId, stage: ctx.policy.stage, tool: input.tool_name,
-      input: auditInput(toolInput), allowed: decision.allow, reason: decision.allow ? undefined : decision.reason,
+      input: auditInput(toolInput), allowed: decision.allow,
+      reason: decision.allow ? undefined : decision.reason,
+      category: decision.allow ? undefined : decision.category,
     });
     if (decision.allow) {
       if (input.tool_name === "Skill") ctx.onSkill?.(String(toolInput.skill ?? ""));

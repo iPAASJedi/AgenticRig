@@ -15,9 +15,9 @@ const NFR: Record<string, [string, string]> = {
   availability: ["The preferences API shall be available 99.9% of each calendar month.", "Monthly availability of 99.9% or more measured by the synthetic check."],
   observability: ["The service shall emit a structured log and a metric for every preference change and every suppressed notification.", "100% of changes and suppressions appear in logs and metrics within 60 seconds, with no personal data in log fields."],
   privacy: ["The service shall store only the contact channels a person opts into and delete them within 30 days of opt-out.", "Data review shows no unused contact fields; deletion job removes opted-out channels within 30 days."],
-  compliance: ["The service shall record who changed a preference, when and from where, and keep that record for 6 years.", "Audit records retained 6 years (45 CFR 164.316(b)(2)); sample of 20 changes fully traceable."],
+  compliance: ["The service shall record who changed a preference, when and from where, and keep that record for 6 years.", "Audit records retained 6 years (ISO 27001 / SOC 2 audit trail); sample of 20 changes fully traceable."],
   accessibility: ["The preferences screen shall meet WCAG 2.2 level AA.", "WCAG 2.2 AA audit passes with 0 failures."],
-  interoperability: ["The service shall expose preferences as FHIR R4 resources.", "Resources pass FHIR R4 validation with 0 errors."],
+  interoperability: ["The service shall expose preferences via a versioned OpenAPI 3.1 contract.", "API responses pass OpenAPI 3.1 schema validation with 0 errors."],
 };
 
 function requirements(categories: string[], vague: boolean): RequirementsOutput {

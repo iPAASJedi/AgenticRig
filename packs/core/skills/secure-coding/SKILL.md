@@ -9,7 +9,7 @@ description: Secure coding rules for application changes (OWASP Top 10 and ASVS)
 | --- | --- | --- |
 | Input | Validate every external input at the boundary with a schema (type, length, format, range); reject, do not repair | Trust client-supplied ids, roles or prices |
 | Injection | Parameterised queries; safe APIs for shell and file paths; encode output for its context (HTML, URL, JSON) | Build SQL, shell commands, HTML or paths by string concatenation |
-| Access control | Check authorisation on the server for every request, per record ("can this caller see this patient?"); deny by default | Rely on hidden fields, UI state or obscure URLs |
+| Access control | Check authorisation on the server for every request, per record ("can this caller see this record?"); deny by default | Rely on hidden fields, UI state or obscure URLs |
 | Secrets | Read from configuration or a secret manager; name them by key in docs | Hard-code keys, tokens or passwords; commit `.env` files; log them |
 | Errors | Return a generic error with a code to callers; log the detail server-side with a request id | Return stack traces, SQL, internal paths or submitted values |
 | Logging | Log events, outcomes and request ids | Log personal or health data, tokens, full payloads or headers |

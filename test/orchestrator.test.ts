@@ -10,7 +10,7 @@ import { runDir } from "../src/orchestrator/state.js";
 import { AuditLog } from "../src/evidence/audit.js";
 import { HARNESS_ROOT, tempRepo } from "./helpers.js";
 
-const lc = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+const lc = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
 const orch = (repo: string, gate: GateService, key = "DEMO-1") =>
   new Orchestrator(lc, { runner: new DryRunRunner(key), gate, repo, dryRun: true, log: () => {} });
 

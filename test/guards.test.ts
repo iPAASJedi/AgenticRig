@@ -5,7 +5,7 @@ import { SECRET_SENSOR } from "../src/sensors/patterns.js";
 import { loadConfig } from "../src/config/load.js";
 import { HARNESS_ROOT } from "./helpers.js";
 
-const hls = loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
+const hls = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
 const phiSensor = JSON.parse((await import("node:fs")).readFileSync(`${HARNESS_ROOT}packs/hls/agenticrig-pack.json`, "utf8")).patternSensors;
 
 const policy: StagePolicy = {

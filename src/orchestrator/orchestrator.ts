@@ -71,7 +71,8 @@ export class Orchestrator {
 
   private comment(key: string, text: string): Promise<void> {
     if (!this.d.jira || !this.cfg.jira.postComments || this.d.dryRun) return Promise.resolve();
-    return this.d.jira.addComment(key, `[AgenticRig] ${text}`).catch((e) => this.d.log(`  (Jira comment failed: ${e})`));
+    const { text: safe } = redact(text, this.sensorsAll());
+    return this.d.jira.addComment(key, `[AgenticRig] ${safe}`).catch((e) => this.d.log(`  (Jira comment failed: ${e})`));
   }
 
   private transition(key: string, name?: string): Promise<void> {
@@ -255,6 +256,7 @@ export class Orchestrator {
       this.d.log("Spec changed since intake: marking downstream stages and gates stale.");
       for (const st of this.cfg.stages) {
         if (st.id !== "intake" && s.stages[st.id]?.status === "passed") s.stages[st.id]!.status = "stale";
+        if (st.gate) this.d.gate.reset?.(st.gate as GateId);
       }
       s.gates = {};
       intake.artifactHash = now;
@@ -471,7 +473,9 @@ export class Orchestrator {
       const sensorNames = st.sensors.filter((n) => !(this.d.dryRun && this.cfg.sensors[n]?.type === "command"));
       const sensors = await runSensors(sensorNames, sensorDefs, {
         cwd: this.d.repo, issueKey: s.issueKey, baseRef: s.baseRef, allowedScope,
-        packSensors: this.lc.packs.flatMap((p) => p.patternSensors), stageScope: policy.writeScope, stageSnapshot: startSnapshot,
+        packSensors: this.lc.packs.flatMap((p) => p.patternSensors),
+        packSensorRunners: this.lc.packSensors,
+        stageScope: policy.writeScope, stageSnapshot: startSnapshot,
       });
       if (st.id === "design" && res.ok) {
         const problems = checkDesign(res.structured as DesignOutput, {
@@ -679,6 +683,7 @@ export class Orchestrator {
       gatesForTier: gatesFor(s.tier, this.cfg.gates),
       readOnlyPaths: allReadOnlyPaths(this.lc).length, protectedPaths: allProtectedPaths(this.lc).length,
       patternSensors: this.lc.packs.flatMap((p) => p.patternSensors.map((x) => x.name)),
+      contentValidators: this.lc.contentValidators.map(({ id, label, category, description }) => ({ id, label, category, description })),
       runtime: this.lc.packs.flatMap((p) => p.runtimeGuardrails.map((r) => ({ ...r, pack: p.name }))),
       auditChain: AuditLog.verify(join(runDir(this.d.repo, s.issueKey), "audit.jsonl")),
       releaseNotes: existsSync(notes) ? readFileSync(notes, "utf8") : undefined,
@@ -815,10 +820,12 @@ export class Orchestrator {
       if (!this.d.dryRun && this.d.github) {
         GitHubRepo.commitAll(this.d.repo, `${s.issueKey}: review evidence`);
         GitHubRepo.push(this.d.repo, s.branch);
+        const rawTitle = `${s.issueKey}: ${item.summary}`;
+        const rawBody = [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", ...(s.confluence?.design || s.confluence?.story ? [[s.confluence.story ? `Story: ${s.confluence.story.url}` : "", s.confluence.design ? `Solution design: ${s.confluence.design.url}` : ""].filter(Boolean).join(" | "), ""] : []), "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n");
         const pr = await this.d.github.openPullRequest({
           head: s.branch, base: this.cfg.project.defaultBranch, draft: this.cfg.github.draftPullRequests,
-          title: `${s.issueKey}: ${item.summary}`,
-          body: [`Jira: ${item.url}`, `Risk tier: ${s.tier} (${s.tierReasons.join("; ")})`, "", ...(s.confluence?.design || s.confluence?.story ? [[s.confluence.story ? `Story: ${s.confluence.story.url}` : "", s.confluence.design ? `Solution design: ${s.confluence.design.url}` : ""].filter(Boolean).join(" | "), ""] : []), "## Acceptance criteria coverage", traceabilityMarkdown(tr), "", ...(s.stages.review?.summary ? ["## Independent review", s.stages.review.summary, ""] : []), `Run ${s.runId}, cost $${s.costUsd.toFixed(2)}. Merge is a human gate.`].join("\n"),
+          title: redact(rawTitle, this.sensorsAll()).text,
+          body: redact(rawBody, this.sensorsAll()).text,
         });
         s.pullRequestUrl = pr.url;
         this.d.log(pr.created ? `  Pull request opened: ${pr.url}` : pr.updated ? `  Pull request updated: ${pr.url}` : `  Push done. Pull request: ${pr.url}`);
@@ -854,6 +861,15 @@ export class Orchestrator {
     this.audit.write({ type: "gate", runId: s.runId, gate, status: decision.status, by: decision.by, comment: decision.comment });
 
     if (decision.status === "approved") {
+      if (s.tier === "high" && decision.by && decision.by === s.requestedBy && decision.by !== "auto-approve (dry run)") {
+        this.audit.write({ type: "gate.sod-blocked", runId: s.runId, gate, by: decision.by, requestedBy: s.requestedBy });
+        this.d.gate.reset?.(gate);
+        s.gates[gate] = { status: "pending" };
+        s.status = "waiting-gate";
+        s.reason = `Separation of duties: ${decision.by} started this high-risk run and cannot approve gate "${gate}". Another person must approve with: agenticrig approve ${s.issueKey} ${gate} --by <other-name>`;
+        this.d.log(`  BLOCKED: ${s.reason}`);
+        return false;
+      }
       s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
       this.d.log(`  gate ${gate}: approved by ${decision.by}`);
       await this.comment(s.issueKey, `Gate "${gate}" approved by ${decision.by}.`);
