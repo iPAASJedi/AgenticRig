@@ -18,7 +18,8 @@ Product epics and user story - https://agenticjedi1.atlassian.net/jira/software/
 
 ## Solution overview
 The harness sits between the people who start and approve work and the systems it changes. Only the orchestrator talks to Jira, GitHub and Confluence; only the stage agents talk to models, and every one of their tool calls passes the guard. With code intelligence on, the project’s language servers run beside the agents in the sandbox and answer only through the harness.
-<img width="468" height="88" alt="image" src="https://github.com/user-attachments/assets/d6c2fabb-4789-4937-9f0c-7ec2fea1a963" />
+
+<img width="468" height="500" alt="image" src="https://github.com/user-attachments/assets/40c275a0-03e4-48dc-a129-470ae0db86c0" />
 
 Read it top down: engineers start runs from the CLI; the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository. Code intelligence, proposed, gives the stages the language servers’ navigation and diagnostics.
 
