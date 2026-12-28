@@ -292,6 +292,31 @@ Approvers come from `memory.lessons.approvers` (anyone named, if empty). Whoever
 
 **Not built yet.** Sharing memory across repositories and semantic search (`memory.scope: project-group` is refused; AGNTRIG-126), the A/B evaluation on a golden-task suite that should decide when memory is on by default (AGNTRIG-124, which needs the suite in AGNTRIG-24), and exporting the memory metrics through OpenTelemetry (with the dashboards in AGNTRIG-72).
 
+## Code intelligence: language servers (proposed)
+
+Planned, not built yet. Stage agents get the syntax and semantic engine an engineer has in VS Code: the harness runs the project's language servers over the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) (LSP) and exposes them as tools it controls and audits. The design is the "Code intelligence" section of the [solution design](https://agenticjedi1.atlassian.net/wiki/spaces/AgenticRig/pages/5537798/AgenticRig+detailed+solution+design); the backlog is epic [AGNTRIG-127](https://agenticjedi1.atlassian.net/browse/AGNTRIG-127).
+
+- **Navigation.** Read-only `mcp__code__*` tools (`definition`, `references`, `implementations`, `hover`, `symbols`, `callHierarchy`, `typeHierarchy`) for discovery, design, test, build and review. Results are bounded (200 locations), locations under protected paths are dropped, and hover text is fenced as untrusted content. Intake, release and the plan lane get none.
+- **Diagnostics.** After each Write or Edit, the new type errors are added to the tool result, so the agent fixes them before the sensors run. A `diagnostics-clean` sensor then fails test, build or review on new errors in changed files, counted against a baseline taken when the stage starts, so existing errors don't fail it.
+- **Refactors.** In build, `renamePreview`, `codeActions` and `format` return a preview; `applyEdit` writes it only if every file passes the guard (file plan, protected paths, test ownership, content scans), all or nothing.
+- **Harness-owned broker.** `src/codeintel/` starts one server per language per run in the run's worktree, keeps it in sync with each write, and stops it when the run ends. Packs declare servers in Claude Code's [`.lsp.json`](https://code.claude.com/docs/en/plugins/components#lsp-servers) shape (`languageServers`), so engineers can use the same definitions in Claude Code. The harness doesn't rely on Claude Code's built-in `LSP` tool: the Agent SDK documents plugin skills, agents, hooks and MCP servers but not LSP servers, and the sensors need the same servers. Spike [AGNTRIG-128](https://agenticjedi1.atlassian.net/browse/AGNTRIG-128) checks this.
+- **Extensions, as in VS Code.** Servers come from native packages (typescript-language-server, pyright, gopls, jdtls, rust-analyzer, clangd), or from a VS Code extension on [Open VSX](https://open-vsx.org) or a private registry, of which only the bundled server runs, never the extension's own code. A person adds one with `agenticrig extensions add <publisher.name>@<version>`, which checks its SHA-256, signature, publisher and licence and opens a pull request to `packs/<pack>/extensions.lock.json`; agents can't. The Visual Studio Marketplace isn't a source: its terms limit its extensions to Microsoft's own products.
+- **Containment.** Language servers run project code (Gradle or Maven builds, build scripts, compiler plugins), so they run in the runner sandbox as their own user, with no network, CPU and memory caps, and the worktree as their only writable path. Versions are pinned, nothing auto-updates, extension packs and dependencies are never resolved transitively, and every server is listed in the delivery report's software bill of materials.
+
+```yaml
+codeIntelligence:                       # proposed; off by default
+  enabled: true
+  servers: [typescript, pyright]        # defined by packs
+  stageTools:
+    discovery: [navigate]
+    design: [navigate, impact]
+    test: [navigate, diagnostics]
+    build: [navigate, diagnostics, refactor]
+    review: [navigate, diagnostics]
+  sensor: { name: diagnostics-clean, severity: error, stages: [test, build, review] }
+  limits: { requestTimeoutMs: 60000, maxResults: 200, memoryMb: 2048 }
+```
+
 ## Guardrails
 
 | Layer | What is enforced, in code |
@@ -316,6 +341,7 @@ Containment does not depend on the model obeying: a prompt-injected agent still 
 - Additional enterprise integrations (CI/CD trigger, Secrets Vault, Code Index, ServiceNow) and entry points (VS Code extension, Web console, Headless API, Jira/GitHub webhooks)
 - Grafana dashboards for cost, gate wait and DORA metrics. Telemetry export already works: set `CLAUDE_CODE_ENABLE_TELEMETRY=1` and the standard `OTEL_*` variables (see `.env.example`)
 - SSO / IdP identity and RBAC for approvers instead of `--by`
+- Code intelligence from language servers over LSP ([AGNTRIG-127](https://agenticjedi1.atlassian.net/browse/AGNTRIG-127)): navigation, diagnostics and refactor previews for stage agents, and language servers from native packages, Open VSX or a private registry. See [Code intelligence](#code-intelligence-language-servers-proposed)
 - Golden-task regression suite for harness changes, then the agent memory A/B evaluation that uses it
 - Agent memory shared across related repositories, with semantic search (phase 3)
 - Additional vertical packs (e.g. Telco, Retail, Financial Services) using the generic `PackPlugin` SPI
