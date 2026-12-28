@@ -30,6 +30,8 @@ The code is split by responsibility so that each control is in one place and can
 
 The control layer calls every other module; nothing below it calls back up. The agent runner is the only module that starts a model session, and the SDK sends every tool call through the guard’s hooks before it runs. Integrations are called only by the control layer, after a stage’s checks and gate.
 
+Solution - https://agenticjedi1.atlassian.net/wiki/external/ODAzMzU0ZmNhNzkxNGRhMDk5ZTljNDkzZjQ3ZjZjNDU
+
 ## Two lanes
 
 ```
