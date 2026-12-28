@@ -1,3 +1,5 @@
+<img width="552" height="315" alt="image" src="https://github.com/user-attachments/assets/5485b270-69d1-4698-839b-514aafe04e5a" />
+
 # AgenticRig
 
 **Agents bring the power. The rig decides where it goes.**
