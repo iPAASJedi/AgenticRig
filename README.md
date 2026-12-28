@@ -14,6 +14,24 @@ AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a b
 | Running rigging | Gates and budgets, tightened or loosened by risk tier |
 | The crew | People at the approval gates |
 
+Product epics and user story - https://agenticjedi1.atlassian.net/jira/software/projects/AGNTRIG/list?jql=project+%3D+%22AGNTRIG%22+AND+status+%3D+%27To+Do%27&atlOrigin=eyJpIjoiNWY5YTg3ZWQ3MTgyNGU2MmJhYjk2Njg3ZjIzNmNjNWYiLCJwIjoiaiJ9
+
+## Solution overview
+The harness sits between the people who start and approve work and the systems it changes. Only the orchestrator talks to Jira, GitHub and Confluence; only the stage agents talk to models, and every one of their tool calls passes the guard.
+
+<img width="1344" height="1268" alt="image" src="https://github.com/user-attachments/assets/19e551c8-1fcb-4ac7-aef1-9dada9c3a5fb" />
+
+Read it top down: engineers start runs from the CLI; the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository.
+
+## Component view
+The code is split by responsibility so that each control is in one place and can be tested on its own. The guard, for example, is a pure function (policy.ts) that the SDK hooks call, so it is tested without a model.
+
+<img width="1344" height="1070" alt="image" src="https://github.com/user-attachments/assets/b27e5c22-cb7f-4bbf-a073-c848514d484e" />
+
+The control layer calls every other module; nothing below it calls back up. The agent runner is the only module that starts a model session, and the SDK sends every tool call through the guard’s hooks before it runs. Integrations are called only by the control layer, after a stage’s checks and gate.
+
+Solution - https://agenticjedi1.atlassian.net/wiki/external/ODAzMzU0ZmNhNzkxNGRhMDk5ZTljNDkzZjQ3ZjZjNDU
+
 ## Two lanes
 
 ```
