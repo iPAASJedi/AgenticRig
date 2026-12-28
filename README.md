@@ -14,6 +14,8 @@ AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a b
 | Running rigging | Gates and budgets, tightened or loosened by risk tier |
 | The crew | People at the approval gates |
 
+Product epics and user story - https://agenticjedi1.atlassian.net/jira/software/projects/AGNTRIG/list?jql=project+%3D+%22AGNTRIG%22+AND+status+%3D+%27To+Do%27&atlOrigin=eyJpIjoiNWY5YTg3ZWQ3MTgyNGU2MmJhYjk2Njg3ZjIzNmNjNWYiLCJwIjoiaiJ9
+
 ## Solution overview
 The harness sits between the people who start and approve work and the systems it changes. Only the orchestrator talks to Jira, GitHub and Confluence; only the stage agents talk to models, and every one of their tool calls passes the guard.
 
