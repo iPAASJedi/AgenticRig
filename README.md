@@ -4,7 +4,8 @@
 
 AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.  A proposed extension adds code intelligence: agents reach the project’s language servers over LSP, as VS Code does, through tools the harness controls.
 
-> Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
+Standing rigging is the guardrails that never move; 
+Running rigging is the gates we trim by risk.
 
 | Sailing | AgenticRig |
 | --- | --- |
