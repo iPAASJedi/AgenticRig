@@ -10,9 +10,10 @@ AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a b
 | --- | --- |
 | Wind | The model's raw power |
 | Sails | Stage agents turning that power into work |
-| Standing rigging | Guides: tool lists, write scopes, protected paths, command allow-lists, sensors |
+| Charts and compass | Language servers: a semantic map of the code|
+| Standing rigging | Guides: instruction files, pack plugins, deny rules, architecture checks, tool lists, write scopes, protected paths, command allow-lists, sensors |
 | Running rigging | Gates and budgets, tightened or loosened by risk tier |
-| The crew | People at the approval gates |
+| The crew | Humans at the approval gates |
 
 Product epics and user story - https://agenticjedi1.atlassian.net/jira/software/projects/AGNTRIG/list?jql=project+%3D+%22AGNTRIG%22+AND+status+%3D+%27To+Do%27&atlOrigin=eyJpIjoiNWY5YTg3ZWQ3MTgyNGU2MmJhYjk2Njg3ZjIzNmNjNWYiLCJwIjoiaiJ9
 
