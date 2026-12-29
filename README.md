@@ -1,4 +1,4 @@
-<img width="552" height="315" alt="image" src="https://github.com/user-attachments/assets/5485b270-69d1-4698-839b-514aafe04e5a" />
+<img width="1147" height="646" alt="image" src="https://github.com/user-attachments/assets/69f23a9d-438c-432e-b426-1186597c7fb3" />
 
 # AgenticRig
 
