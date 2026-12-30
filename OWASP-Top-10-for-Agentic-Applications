@@ -1,0 +1,11 @@
+Risk	                         Status
+ASI01 Goal hijack	            Good: input fencing, screening and a raised risk tier. The sandbox limits what a hijacked agent can do. Open: no test set that measures injection resistance (AGNTRIG-143)
+ASI02 Tool misuse	            Strong: per-stage tools and the pre-tool guard
+ASI03 Identity and privilege	Good: only the harness holds credentials. Agents and their commands get an allow-listed environment, and GitHub, Jira, Confluence and AgenticRig credentials never pass. Open: doctor doesn't check GitHub branch protection (AGNTRIG-146)
+ASI04 Supply chain	          Partial: packs are loaded with full trust (AGNTRIG-147). The target repo's settings hooks are loaded (AGNTRIG-148). Language-server vetting is designed, not built. NPM audit doesn't run in CI yet (AGNTRIG-151)
+ASI05 Unexpected code execution	Good: the agent's shell commands and the test and build checks run in an OS sandbox with no network. .git is read-only, and .env files and stored credentials can't be read. Open:Hooks from the target repo still run outside the sandbox (AGNTRIG-148)
+ASI06 Memory poisoning	        Strong
+ASI07 Inter-agent communication	Largely not applicable: agents never message each other
+ASI08 Cascading failures	      Good: gates, sensors, and stale downstream stages reset when the spec changes. Open: stage attempts don't record which model, SDK version and prompts produced them (AGNTRIG-145)
+ASI09 Human-agent trust	        Good: risk tiers, separation of duties, approvals reset when the spec changes. Open: the review agent uses the same model as the build agent (AGNTRIG-149)
+ASI10 Rogue agents	            Good: kill switch, budgets, drift sensor, and now the sandbox (changed). Open: the harness emits no spans to watch behaviour live (AGNTRIG-144)
