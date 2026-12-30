@@ -99,6 +99,13 @@ gates:
 guardrails:
   inputScreening: block               # block | warn | off: secrets and pack sensitive-data patterns in the work item or brief stop the run before any model sees them
   raiseRiskOnInjectionSignals: true   # instruction-like text in the input makes the run high risk (every gate)
+  sandbox:                            # OS sandbox for agent shell commands and command sensors: tests run code the agents wrote
+    enabled: true
+    failIfUnavailable: true           # never run such a command unsandboxed (macOS: built in; Linux: install bubblewrap and socat)
+    allowedDomains: []                # hosts sandboxed commands may reach; empty = no network (each host is a way out for data)
+    allowLocalBinding: true           # test servers on localhost
+    denyRead: []                      # extra files they may not read; credential stores and .env files are hidden already
+  agentEnvAllow: []                   # extra environment variables agents and sensors may see (allow-list); GITHUB_*, GH_*, JIRA_*, CONFLUENCE_*, AGENTICRIG_* are always refused
   readOnlyPaths:                      # every agent may read these, none may write them, no file plan may include them
     - CLAUDE.md
     - "**/CLAUDE.md"

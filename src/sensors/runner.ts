@@ -7,6 +7,8 @@ import type { SensorDef } from "../config/schema.js";
 import type { PackSensorRunner } from "../packs/plugin.js";
 import { git, sh, tail } from "../util/exec.js";
 import { SECRET_SENSOR, formatHits, scanText } from "./patterns.js";
+import { commandEnv } from "../guards/env.js";
+import { wrapForSandbox, type SandboxPolicy } from "../guards/sandbox.js";
 
 export interface SensorResult {
   name: string;
@@ -29,6 +31,12 @@ export interface SensorContext {
   /** This stage's write scope, and file hashes taken when the stage started. */
   stageScope: string[];
   stageSnapshot: Map<string, string>;
+  /**
+   * OS sandbox and environment allow-list for command sensors. Tests run code the agents wrote, so they get
+   * the same limits as the agents' own shell. Absent (unit tests, tools): commands run as before.
+   */
+  sandbox?: SandboxPolicy;
+  envAllow?: string[];
 }
 
 /** Content hashes of every changed file, so a stage can prove it changed something itself. */
@@ -92,12 +100,23 @@ function atBase(cwd: string, baseRef: string, path: string): string {
 
 export async function runSensor(name: string, def: SensorDef, ctx: SensorContext): Promise<SensorResult> {
   if (def.type === "command") {
-    const r = sh(def.command, ctx.cwd, def.timeoutSec);
+    let command = def.command;
+    let env: Record<string, string> | undefined;
+    let note = "";
+    if (ctx.sandbox) {
+      const w = await wrapForSandbox(def.command, ctx.cwd, ctx.sandbox);
+      // A sensor that cannot run safely fails, even an optional one: it says nothing about the code.
+      if (!w.ok) return { name, optional: false, ok: false, details: w.reason };
+      command = w.command;
+      env = commandEnv(process.env, ctx.envAllow);
+      if (w.note) note = ` (${w.note})`;
+    }
+    const r = sh(command, ctx.cwd, def.timeoutSec, env);
     const passed = def.expect === "pass" ? r.code === 0 : r.code !== 0;
     const what = def.expect === "pass" ? "should pass" : "should fail (red phase: new tests must fail before code exists)";
     return {
       name, optional: def.optional, ok: passed,
-      details: passed ? "" : `\`${def.command}\` ${what} but exited ${r.code}${r.timedOut ? " (timed out)" : ""}.\n${tail(r.stdout + "\n" + r.stderr)}`,
+      details: passed ? "" : `\`${def.command}\`${note} ${what} but exited ${r.code}${r.timedOut ? " (timed out)" : ""}.\n${tail(r.stdout + "\n" + r.stderr)}`,
     };
   }
   if (def.type === "pack") {

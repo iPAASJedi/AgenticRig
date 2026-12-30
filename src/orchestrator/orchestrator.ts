@@ -476,6 +476,7 @@ export class Orchestrator {
         packSensors: this.lc.packs.flatMap((p) => p.patternSensors),
         packSensorRunners: this.lc.packSensors,
         stageScope: policy.writeScope, stageSnapshot: startSnapshot,
+        sandbox: this.cfg.guardrails.sandbox, envAllow: this.cfg.guardrails.agentEnvAllow,
       });
       if (st.id === "design" && res.ok) {
         const problems = checkDesign(res.structured as DesignOutput, {

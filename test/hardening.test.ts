@@ -24,9 +24,10 @@ import { HARNESS_ROOT, tempRepo } from "./helpers.js";
 
 const BASE_LC = await loadConfig(`${HARNESS_ROOT}agenticrig.config.yaml`);
 
-test("S1: sanitizeAgentEnv strips harness integration credentials from agent subprocesses", () => {
+test("S1: sanitizeAgentEnv passes an allow-list and strips harness integration credentials", () => {
   const env = sanitizeAgentEnv({
     PATH: "/usr/bin",
+    UNLISTED_SECRET: "s3cr3t",
     ANTHROPIC_API_KEY: "sk-ant-test",
     GITHUB_TOKEN: "ghp_secret",
     GH_TOKEN: "ghp_secret2",
@@ -38,7 +39,7 @@ test("S1: sanitizeAgentEnv strips harness integration credentials from agent sub
   assert.equal(env.PATH, "/usr/bin");
   assert.equal(env.ANTHROPIC_API_KEY, "sk-ant-test");
   assert.equal(env.CLAUDE_AGENT_SDK_CLIENT_APP, "agenticrig/0.1.0");
-  for (const k of ["GITHUB_TOKEN", "GH_TOKEN", "JIRA_API_TOKEN", "JIRA_EMAIL", "CONFLUENCE_API_TOKEN", "AGENTICRIG_ENV_SOURCES"]) {
+  for (const k of ["UNLISTED_SECRET", "GITHUB_TOKEN", "GH_TOKEN", "JIRA_API_TOKEN", "JIRA_EMAIL", "CONFLUENCE_API_TOKEN", "AGENTICRIG_ENV_SOURCES"]) {
     assert.equal(env[k], undefined, `${k} must not leak into agent env`);
   }
 });

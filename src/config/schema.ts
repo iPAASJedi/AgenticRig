@@ -112,6 +112,20 @@ export const PlanningConfig = z.object({
 });
 export type PlanningConfig = z.infer<typeof PlanningConfig>;
 
+/** OS sandbox for shell commands that run agent-written code (agent Bash calls and command sensors). */
+export const SandboxConfig = z.object({
+  enabled: z.boolean().default(true),
+  /** Refuse to run a command when the sandbox cannot start (missing bubblewrap or socat, unsupported platform). */
+  failIfUnavailable: z.boolean().default(true),
+  /** Hosts sandboxed commands may reach. Empty: no network. Every host listed is a possible way out for data. */
+  allowedDomains: z.array(z.string()).default([]),
+  /** Listening sockets on localhost, for test servers. */
+  allowLocalBinding: z.boolean().default(true),
+  /** Extra files or folders sandboxed commands may not read (credential stores and .env files are hidden already). */
+  denyRead: z.array(z.string()).default([]),
+});
+export type SandboxConfig = z.infer<typeof SandboxConfig>;
+
 export const Guardrails = z.object({
   /**
    * Screen the work item and brief for secrets and personal data before any model sees them.
@@ -131,6 +145,12 @@ export const Guardrails = z.object({
   ]),
   /** Added to readOnlyPaths without restating the defaults, e.g. seed data that agents read but a person changes. */
   additionalReadOnlyPaths: z.array(z.string()).default([]),
+  sandbox: SandboxConfig.default(SandboxConfig.parse({})),
+  /**
+   * Agents and command sensors get an allow-listed environment (see src/guards/env.ts). Name extra variables
+   * a toolchain needs here. GITHUB_*, GH_*, JIRA_*, CONFLUENCE_* and AGENTICRIG_* are refused even if listed.
+   */
+  agentEnvAllow: z.array(z.string()).default([]),
 });
 
 /** Living documentation in Confluence, written by the harness (never by agents) as stages pass. */

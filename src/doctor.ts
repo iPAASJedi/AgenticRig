@@ -6,6 +6,29 @@ import { customHeaders, modelAccessError } from "./agents/modelErrors.js";
 import { ConfluenceClient } from "./integrations/confluence/client.js";
 import { pullRequestTarget } from "./integrations/github/client.js";
 import { git } from "./util/exec.js";
+import type { SandboxConfig } from "./config/schema.js";
+
+type Report = { ok: (m: string) => void; warn: (m: string) => void; fail: (m: string) => void };
+
+/** The command sandbox is a guardrail: report whether it can start here, before a run depends on it. */
+export async function checkSandbox(sb: SandboxConfig, envAllow: string[], r: Report): Promise<void> {
+  const env = `environment allow-listed${envAllow.length ? ` (+ ${envAllow.join(", ")})` : ""}`;
+  if (!sb.enabled) {
+    r.warn(`Command sandbox: off (guardrails.sandbox.enabled is false). Agent-written tests run with full network and file access; ${env}`);
+    return;
+  }
+  const missing = sb.failIfUnavailable ? r.fail : r.warn;
+  try {
+    const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
+    if (!SandboxManager.isSupportedPlatform()) return missing(`Command sandbox: not supported on ${process.platform}; run the harness on macOS or Linux, or in a container with no network`);
+    const deps = SandboxManager.checkDependencies();
+    if (deps.errors.length) return missing(`Command sandbox: ${deps.errors.join("; ")}${process.platform === "linux" ? " (install bubblewrap and socat)" : ""}`);
+    r.ok(`Command sandbox: on (${process.platform === "darwin" ? "Seatbelt" : "bubblewrap"}) for agent shell commands and command sensors; network: ${sb.allowedDomains.length ? sb.allowedDomains.join(", ") : "none"}; ${env}`);
+    for (const w of deps.warnings) r.warn(`Command sandbox: ${w}`);
+  } catch (e) {
+    missing(`Command sandbox: @anthropic-ai/sandbox-runtime could not be loaded (${e instanceof Error ? e.message.split("\n")[0] : e}). Run npm install`);
+  }
+}
 
 /** Pre-flight checks: config, model access, Jira connection, GitHub token, target repo. */
 export async function doctor(configPath: string, repo: string): Promise<number> {
@@ -34,6 +57,7 @@ export async function doctor(configPath: string, repo: string): Promise<number> 
     ok(mem.enabled
       ? `Agent memory: on${existsSync(join(repo, ".agenticrig", "memory", "OFF")) ? " but switched OFF (agenticrig memory on)" : ""}; pitfalls up to ${mem.episodes.pushLimit}, lessons up to ${mem.lessons.showLimit} per stage; reflection after ${mem.reflection.afterRuns || "no"} run(s), schedule "${mem.reflection.schedule}"${mem.lessons.lessonsIssue ? `; proposals on ${mem.lessons.lessonsIssue}` : ""}. Details: agenticrig memory show`
       : `Agent memory: off (memory.enabled is false)${mem.record ? "; episodes are still recorded, so turning it on starts with history" : ""}`);
+    await checkSandbox(lc.config.guardrails.sandbox, lc.config.guardrails.agentEnvAllow, { ok, warn, fail });
   } catch (e) {
     fail(`config: ${e instanceof Error ? e.message : e}`);
   }

@@ -8,8 +8,8 @@ export interface ExecResult {
 }
 
 /** Run a shell command in cwd and capture its output. Never throws on a non-zero exit. */
-export function sh(command: string, cwd: string, timeoutSec = 600): ExecResult {
-  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", timeout: timeoutSec * 1000, maxBuffer: 20 * 1024 * 1024 });
+export function sh(command: string, cwd: string, timeoutSec = 600, env?: Record<string, string>): ExecResult {
+  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", timeout: timeoutSec * 1000, maxBuffer: 20 * 1024 * 1024, ...(env ? { env } : {}) });
   const timedOut = r.signal === "SIGTERM" || (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
   return { code: r.status ?? (r.signal ? 124 : 1), stdout: r.stdout ?? "", stderr: r.stderr ?? "", timedOut };
 }

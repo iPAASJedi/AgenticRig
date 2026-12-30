@@ -23,6 +23,12 @@ import { SECRET_SENSOR } from "./sensors/patterns.js";
 import { explainStage, memoryShow, verifyMemory } from "./memory/admin.js";
 import { decideLesson, expireDue, getLesson, LessonError, loadLessons, purgeLesson } from "./memory/lessons.js";
 import { promoteLesson, reflect } from "./memory/reflect.js";
+import type { Config } from "./config/schema.js";
+import type { SdkRunnerOptions } from "./agents/runner.js";
+import { resetSandbox } from "./guards/sandbox.js";
+
+/** Sandbox and environment allow-list for live agent sessions, from guardrails in the config. */
+const runnerOptions = (c: Config): SdkRunnerOptions => ({ sandbox: c.guardrails.sandbox, envAllow: c.guardrails.agentEnvAllow });
 import { memoryAudit, memoryDir, memoryIsOff, memoryOffFile, MemoryStore } from "./memory/store.js";
 
 const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
@@ -234,7 +240,7 @@ async function main(): Promise<number> {
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(planDir(repo, key));
     const confluence = !dryRun && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
     if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
-    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined });
+    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(runnerOptions(lc.config)), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined });
     const p = await planner.plan(key);
     console.log(`\nResult: ${p.status}${p.reason && p.status !== "previewed" ? ` (${p.reason})` : ""}. Evidence: ${planDir(repo, key)}`);
     return ["published", "previewed", "waiting-gate"].includes(p.status) ? 0 : 1;
@@ -252,11 +258,12 @@ async function main(): Promise<number> {
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(runDir(repo, key));
     if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
     const orch = new Orchestrator(lc, {
-      runner: dryRun ? new DryRunRunner(key) : new SdkAgentRunner(),
+      runner: dryRun ? new DryRunRunner(key) : new SdkAgentRunner(runnerOptions(lc.config)),
       gate, jira, github, repo, dryRun, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined,
       confluence: !dryRun && cfg.confluence?.enabled ? ConfluenceClient.fromEnv(cfg.confluence.baseUrl ?? cfg.jira.baseUrl) : undefined,
     });
     const s = await orch.run(key);
+    await resetSandbox();
     console.log(`\nResult: ${s.status}${s.reason ? ` (${s.reason})` : ""}. Evidence: ${runDir(repo, key)}`);
     return s.status === "done" || s.status === "waiting-gate" ? 0 : 1;
   }
@@ -278,7 +285,7 @@ async function memoryCommand(cmd: string, sub: string | undefined, id: string | 
   if (cmd === "reflect") {
     const dryRun = !!v["dry-run"];
     const jira = !dryRun && process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
-    const r = await reflect({ lc, repo, runner: dryRun ? new DryRunRunner("reflection") : new SdkAgentRunner(), jira, sensors, dryRun, log: (m) => console.log(m) });
+    const r = await reflect({ lc, repo, runner: dryRun ? new DryRunRunner("reflection") : new SdkAgentRunner(runnerOptions(lc.config)), jira, sensors, dryRun, log: (m) => console.log(m) });
     console.log(`Reflection: ${r.candidates.length} candidate(s), ${r.proposed.length} lesson(s) proposed, ${r.rejected.length} draft(s) rejected, $${r.costUsd.toFixed(2)}.`);
     for (const x of r.rejected) console.log(`  rejected ${x.signature}: ${x.reason}`);
     for (const x of r.noLesson) console.log(`  no lesson for ${x.signature}: ${x.reason}`);

@@ -2,6 +2,8 @@ import { query, type McpServerConfig, type SDKMessage } from "@anthropic-ai/clau
 import type { AuditLog } from "../evidence/audit.js";
 import { buildHooks } from "../guards/hooks.js";
 import type { StagePolicy } from "../guards/policy.js";
+import { agentEnv } from "../guards/env.js";
+import { agentSandbox, type SandboxPolicy } from "../guards/sandbox.js";
 
 /** What the runner needs to know about a stage: delivery stages and planning stages both fit. */
 export interface RunnableStage {
@@ -52,33 +54,28 @@ export interface AgentRunner {
   run(req: StageRequest): Promise<StageResponse>;
 }
 
-/** Harness integration secrets that stage agents must never inherit in their subprocess environment. */
-const HARNESS_SECRET_VARS = new Set([
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-  "JIRA_API_TOKEN",
-  "JIRA_EMAIL",
-  "JIRA_BASE_URL",
-  "CONFLUENCE_API_TOKEN",
-  "CONFLUENCE_EMAIL",
-  "CONFLUENCE_BASE_URL",
-  "AGENTICRIG_ENV_SOURCES",
-]);
+/**
+ * Build the subprocess environment for an agent session from an allow-list (see guards/env.ts).
+ * Harness integration credentials (GitHub, Jira, Confluence) never pass, whatever the config says.
+ */
+export function sanitizeAgentEnv(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env, extraAllow: string[] = []): Record<string, string | undefined> {
+  return agentEnv(env, extraAllow);
+}
 
-/** Build the subprocess environment for an agent session, stripping harness integration credentials. */
-export function sanitizeAgentEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
-  const out: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (HARNESS_SECRET_VARS.has(k)) continue;
-    out[k] = v;
-  }
-  out.CLAUDE_AGENT_SDK_CLIENT_APP = "agenticrig/0.1.0";
-  return out;
+export interface SdkRunnerOptions {
+  /** OS sandbox for the agent's shell commands (guardrails.sandbox). */
+  sandbox?: SandboxPolicy;
+  /** Extra environment variable names agents may see (guardrails.agentEnvAllow). */
+  envAllow?: string[];
 }
 
 /** Runs one stage as one scoped Claude Agent SDK session. */
 export class SdkAgentRunner implements AgentRunner {
+  constructor(private readonly opts: SdkRunnerOptions = {}) {}
+
   async run(req: StageRequest): Promise<StageResponse> {
+    const env = sanitizeAgentEnv(process.env, this.opts.envAllow);
+    const sandbox = this.opts.sandbox ? agentSandbox(this.opts.sandbox, req.cwd, env) : undefined;
     const denials: { tool: string; reason: string }[] = [];
     const skillsUsed: string[] = [];
     const hooks = buildHooks({ runId: req.runId, policy: req.policy, audit: req.audit, onDeny: (tool, reason) => denials.push({ tool, reason }), onSkill: (name) => { if (!skillsUsed.includes(name)) skillsUsed.push(name); } });
@@ -109,7 +106,9 @@ export class SdkAgentRunner implements AgentRunner {
         // Load the target repo's CLAUDE.md and project rules: the repo's own guides.
         settingSources: ["project"],
         outputFormat: { type: "json_schema", schema: req.outputSchema },
-        env: sanitizeAgentEnv(process.env),
+        env,
+        // Shell commands run agent-written code (tests, builds): the OS sandbox limits what they can reach.
+        ...(sandbox ? { sandbox } : {}),
       },
     });
 

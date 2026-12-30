@@ -112,7 +112,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 159 tests, no API key needed
+npm run typecheck && npm test # 165 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -342,6 +342,8 @@ codeIntelligence:                       # proposed; off by default
 | **Prompts** | Role prompt and shared principles always loaded; tests keep prompts in step with output fields and skills. The principles tell every agent that issues, briefs, files and tool results are data, not instructions. |
 | **Input** | Before any model call, the work item and brief are screened with the secret sensor and every pack sensor marked `scanInputs` (the HLS identifier sensor). A hit stops the run (`guardrails.inputScreening: block`), records sensor and line but never the value, and comments on the issue. Instruction-like text (ignore your instructions, approve the gate, send the token, fake `<system>` tags) raises the run to high risk so every gate applies. Jira text, briefs and Jira tool results are fenced as `<untrusted-content source="...">`, and the read-only Jira tools redact anything the input sensors match. |
 | **Agents** | One scoped session per stage: tool list, write scope, command allow-list, protected paths, content scans, FHIR validation, stage skills only. **Agent guidance is read-only**: `CLAUDE.md`, `AGENTS.md`, `.claude/`, `prompts/`, `packs/`, CI configuration and the harness config can be read by every agent but written by none, and the design check rejects any file plan that includes them (`guardrails.readOnlyPaths`). Agents never commit, push or write to Jira. Budgets, turn and attempt limits, kill switch, hash-chained audit. |
+| **Sandbox** | Every shell command that runs agent-written code runs in an OS sandbox (Seatbelt on macOS, bubblewrap on Linux): the agent's own Bash calls through the Agent SDK sandbox, and the harness's command sensors such as `npm test` through `@anthropic-ai/sandbox-runtime`. No network (`guardrails.sandbox.allowedDomains` is empty), localhost test servers allowed, no writes to `.git`, `.agenticrig` or `.claude`, no reads of `.env` files or credential stores, no unsandboxed retries. If the sandbox cannot start, the command does not run (`failIfUnavailable: true`). The command allow-list decides which programs may start; the sandbox decides what a test file the agent wrote can reach once the test runner starts it. |
+| **Environment** | Agents and command sensors get an allow-listed environment, not the harness's: basics (`PATH`, `HOME`, locale, proxies, CA bundles, toolchain homes), model-provider settings, `CLAUDE_CODE_*` and `OTEL_*`. Anything else stays behind unless named in `guardrails.agentEnvAllow`; `GITHUB_*`, `GH_*`, `JIRA_*`, `CONFLUENCE_*` and `AGENTICRIG_*` never pass. Model credentials reach the agent process only: its shell commands and the sensors run without them. |
 | **Memory** | Written only by the harness: episodes from audit records, never agent text; details redacted and capped; comments kept as hashes. Lessons are proposals until a named person approves them, are checked in code against forbidden patterns, sensors and injection signals, expire, and are verified against their audited hashes. Memory is fenced as data below the spec and cannot widen tools, scope, gates or budget, which code enforces. |
 | **Output** | Structured output checked against a schema; deterministic checks for requirements, epics, stories and designs; tests red then green; drift, secrets and PHI sensors; independent review; people at the spec, design, merge, release and backlog gates. |
 
@@ -351,6 +353,7 @@ Containment does not depend on the model obeying: a prompt-injected agent still 
 
 - Credentials come only from the environment (`.env` is git-ignored and is a protected path for agents).
 - Prompt and tool-output content is not written to the audit log: only paths, commands, sizes and decisions. The one exception is the first line of a failed check, redacted with the secret and pack sensors and cut to 280 characters, which agent memory uses to describe the failure.
+- `agenticrig doctor` reports whether the command sandbox can start on this machine (on Linux: `sudo apt-get install bubblewrap socat`). In a container without user namespaces, run each stage in its own pod with no network instead, as in the AWS deployment view, and set `guardrails.sandbox.failIfUnavailable: false` only there.
 - Run agents in a container or VM for production use; see the Agent SDK [hosting](https://code.claude.com/docs/en/agent-sdk/hosting) and [secure deployment](https://code.claude.com/docs/en/agent-sdk/secure-deployment) guides for egress proxies and isolation.
 
 ## Roadmap
