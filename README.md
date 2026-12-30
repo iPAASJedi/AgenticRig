@@ -1,34 +1,38 @@
+<img width="1147" height="646" alt="image" src="https://github.com/user-attachments/assets/69f23a9d-438c-432e-b426-1186597c7fb3" />
+
 # AgenticRig
 
-**Agents bring the power. The rig decides where it goes.**
+**Agents bring the power. Rig decides where it goes.**
 
-AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.
+AgenticRig is an Agentic SDLC harness. It takes an epic from requirements to a backlog of user stories, and each story from spec to a reviewed pull request. Each lifecycle stage is a scoped agent, guarded before it acts, checked by deterministic sensors after it acts, and stopped at human gates set by risk.  A proposed extension adds code intelligence: agents reach the project’s language servers over LSP, as VS Code does, through tools the harness controls.
 
-> Standing rigging is the guardrails that never move; running rigging is the gates we trim by risk.
+Standing rigging is the guardrails that never move; 
+Running rigging is the gates we trim by risk.
 
 | Sailing | AgenticRig |
 | --- | --- |
 | Wind | The model's raw power |
 | Sails | Stage agents turning that power into work |
-| Standing rigging | Guides: tool lists, write scopes, protected paths, command allow-lists, sensors |
+| Charts and compass | Language servers: a semantic map of the code|
+| Standing rigging | Guides: instruction files, pack plugins, deny rules, architecture checks, tool lists, write scopes, protected paths, command allow-lists, sensors |
 | Running rigging | Gates and budgets, tightened or loosened by risk tier |
-| The crew | People at the approval gates |
+| The crew | Humans at the approval gates |
 
 Product epics and user story - https://agenticjedi1.atlassian.net/jira/software/projects/AGNTRIG/list?jql=project+%3D+%22AGNTRIG%22+AND+status+%3D+%27To+Do%27&atlOrigin=eyJpIjoiNWY5YTg3ZWQ3MTgyNGU2MmJhYjk2Njg3ZjIzNmNjNWYiLCJwIjoiaiJ9
 
 ## Solution overview
-The harness sits between the people who start and approve work and the systems it changes. Only the orchestrator talks to Jira, GitHub and Confluence; only the stage agents talk to models, and every one of their tool calls passes the guard.
+The harness sits between the people who start and approve work and the systems it changes. Only the orchestrator talks to Jira, GitHub and Confluence; only the stage agents talk to models, and every one of their tool calls passes the guard. With code intelligence on, the project’s language servers run beside the agents in the sandbox and answer only through the harness.
 
-<img width="1344" height="1268" alt="image" src="https://github.com/user-attachments/assets/19e551c8-1fcb-4ac7-aef1-9dada9c3a5fb" />
+<img width="468" height="500" alt="image" src="https://github.com/user-attachments/assets/40c275a0-03e4-48dc-a129-470ae0db86c0" />
 
-Read it top down: engineers start runs from the CLI; the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository.
+Read it top down: engineers start runs from the CLI; the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository. Code intelligence, proposed, gives the stages the language servers’ navigation and diagnostics.
 
 ## Component view
 The code is split by responsibility so that each control is in one place and can be tested on its own. The guard, for example, is a pure function (policy.ts) that the SDK hooks call, so it is tested without a model.
 
-<img width="1344" height="1070" alt="image" src="https://github.com/user-attachments/assets/b27e5c22-cb7f-4bbf-a073-c848514d484e" />
+<img width="468" height="394" alt="image" src="https://github.com/user-attachments/assets/11393a18-d5d2-4a1e-94cb-9af72ac7751e" />
 
-The control layer calls every other module; nothing below it calls back up. The agent runner is the only module that starts a model session, and the SDK sends every tool call through the guard’s hooks before it runs. Integrations are called only by the control layer, after a stage’s checks and gate.
+The control layer calls every other module; nothing below it calls back up. The agent runner is the only module that starts a model session, and the SDK sends every tool call through the guard’s hooks before it runs. Integrations are called only by the control layer, after a stage’s checks and gate. Vertical code lives in packs: the config loader imports each pack’s PackPlugin at run time, and the core imports no vertical module. The proposed codeintel/ module runs the language servers; agents reach it only through its MCP tools.
 
 Solution - https://agenticjedi1.atlassian.net/wiki/external/ODAzMzU0ZmNhNzkxNGRhMDk5ZTljNDkzZjQ3ZjZjNDU
 
