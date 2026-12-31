@@ -90,9 +90,39 @@ export function saveState(repo: string, s: RunState): void {
   writeFileSync(join(dir, "state.json"), JSON.stringify(s, null, 2));
 }
 
-/** Kill switch: a KILL file for the whole repo or one run stops work before the next step. */
+/**
+ * Kill switch: a KILL file for the whole repo (.agenticrig/KILL) or one plan or run
+ * (.agenticrig/runs/<KEY>/KILL). It aborts a running agent within seconds (watchKill), and every
+ * step with effects outside the harness checks it first: each stage attempt, each gate, Confluence
+ * and Jira publishing, commit, push and pull request. Clear it with `agenticrig unkill`.
+ */
+export const killFiles = (repo: string, key?: string) => [join(harnessDir(repo), "KILL"), ...(key ? [join(runDir(repo, key), "KILL")] : [])];
+
 export function killed(repo: string, key: string): boolean {
-  return existsSync(join(harnessDir(repo), "KILL")) || existsSync(join(runDir(repo, key), "KILL"));
+  return killFiles(repo, key).some((f) => existsSync(f));
+}
+
+/** Who set the kill switch and when (the file's text), or undefined when it is not set. */
+export function killInfo(repo: string, key: string): string | undefined {
+  for (const f of killFiles(repo, key)) {
+    if (existsSync(f)) {
+      try { return readFileSync(f, "utf8").trim() || "kill switch set"; } catch { return "kill switch set"; }
+    }
+  }
+  return undefined;
+}
+
+/** The reason a killed plan or run reports. */
+export const killReason = (repo: string, key: string) =>
+  `Kill switch is set (${killInfo(repo, key) ?? "set"}). Nothing runs and no gate can be decided until it is cleared: agenticrig unkill ${key} --by <name>`;
+
+/** Abort the given controller as soon as the kill switch is set. Returns a function that stops watching. */
+export function watchKill(repo: string, key: string, controller: AbortController, intervalMs = 1000): () => void {
+  const t = setInterval(() => {
+    if (!controller.signal.aborted && killed(repo, key)) controller.abort(new Error("Kill switch set"));
+  }, intervalMs);
+  t.unref?.();
+  return () => clearInterval(t);
 }
 
 /** Make sure run state never gets committed by accident. */

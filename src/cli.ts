@@ -12,7 +12,7 @@ import { AutoApproveGate, FileGate, InteractiveGate, type GateService } from "./
 import { GitHubRepo, pullRequestTarget } from "./integrations/github/client.js";
 import { JiraClient } from "./integrations/jira/client.js";
 import { Orchestrator } from "./orchestrator/orchestrator.js";
-import { ensureHarnessDir, harnessDir, loadState, runDir } from "./orchestrator/state.js";
+import { ensureHarnessDir, harnessDir, killInfo, killed, loadState, runDir } from "./orchestrator/state.js";
 import { currentUser } from "./util/exec.js";
 import { doctor } from "./doctor.js";
 import { ConfluenceClient } from "./integrations/confluence/client.js";
@@ -48,7 +48,8 @@ Usage:
   agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "..." [--repo <path>]
                                    send a run back to a stage after its gates were approved; later stages run again
   agenticrig status <ISSUE-KEY> [--repo <path>]
-  agenticrig kill [<ISSUE-KEY>] [--repo <path>]     stop runs before their next step
+  agenticrig kill [<ISSUE-KEY>] [--repo <path>]     stop a plan or run now: aborts its agent within seconds; no gate, publish, commit or push until cleared
+  agenticrig unkill [<ISSUE-KEY>] --by <name> [--reason "..."]   clear the kill switch (recorded in the audit log)
   agenticrig verify-audit <ISSUE-KEY> [--memory] [--repo <path>]   --memory also checks agent memory
   agenticrig explain <ISSUE-KEY> --stage <stage> [--repo <path>]  rebuild the memory a stage was shown, with its source runs
 
@@ -130,12 +131,33 @@ async function main(): Promise<number> {
     }
     return found.run(positionals.slice(3), values);
   }
-  if (cmd === "kill") {
+  if (cmd === "kill" || cmd === "unkill") {
     ensureHarnessDir(repo);
-    if (key) mkdirSync(runDir(repo, key), { recursive: true });
     const target = key ? join(runDir(repo, key), "KILL") : join(harnessDir(repo), "KILL");
-    writeFileSync(target, `killed by ${currentUser(repo)} at ${new Date().toISOString()}\n`);
-    console.log(`Kill switch set: ${target}. Delete the file to allow runs again.`);
+    // Record it in the plan's and run's own audit logs (only those that exist).
+    const record = (event: { type: string } & Record<string, unknown>) => {
+      if (!key) return;
+      const p = loadPlan(repo, key), r = loadState(repo, key);
+      if (p) new AuditLog(join(planDir(repo, key), "audit.jsonl")).write({ ...event, runId: p.planId });
+      if (r) new AuditLog(join(runDir(repo, key), "audit.jsonl")).write({ ...event, runId: r.runId });
+    };
+    if (cmd === "kill") {
+      if (key) mkdirSync(runDir(repo, key), { recursive: true });
+      const by = values.by?.trim() || currentUser(repo);
+      writeFileSync(target, `killed by ${by} at ${new Date().toISOString()}\n`);
+      record({ type: "kill.set", by, scope: key ?? "repo" });
+      console.log(`Kill switch set: ${target}. A running agent stops within seconds; no gate, publish, commit or push happens until it is cleared with: agenticrig unkill${key ? ` ${key}` : ""} --by <name>`);
+      return 0;
+    }
+    if (!values.by?.trim()) { console.error("--by <name> is required: clearing the kill switch is recorded with a person's identity."); return 2; }
+    if (!existsSync(target)) {
+      console.log(`No kill switch at ${target}.${key && killed(repo, key) ? ` The repository-wide one is set (${killInfo(repo, key)}): clear it with agenticrig unkill --by <name>.` : ""}`);
+      return 0;
+    }
+    const was = readFileSync(target, "utf8").trim();
+    unlinkSync(target);
+    record({ type: "kill.cleared", by: values.by.trim(), reason: values.reason?.trim() || undefined, was });
+    console.log(`Kill switch cleared by ${values.by.trim()} (${was}).${key ? ` Continue with: agenticrig ${loadPlan(repo, key) ? "plan" : "run"} ${key}` : ""}`);
     return 0;
   }
   if (cmd === "ui") {
@@ -194,6 +216,10 @@ async function main(): Promise<number> {
   if (cmd === "approve") {
     const gate = GateId.parse(gateArg);
     if (!values.by) { console.error("--by <name> is required: approvals carry a person's identity."); return 2; }
+    if (killed(repo, key)) {
+      console.error(`Not recorded: the kill switch is set for ${key} (${killInfo(repo, key)}). No gate can be decided until it is cleared: agenticrig unkill ${key} --by <name>`);
+      return 3;
+    }
     const isPlan = (PLAN_GATES as string[]).includes(gate);
     const s = isPlan ? loadPlan(repo, key) : loadState(repo, key);
     if (s?.tier === "high" && s.requestedBy === values.by) {

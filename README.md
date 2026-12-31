@@ -116,7 +116,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 182 tests, no API key needed
+npm run typecheck && npm test # 191 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -156,7 +156,8 @@ agenticrig approve <KEY> <gate> --by <name> [--reject --comment "..."] [--answer
 agenticrig rework <KEY> --from <stage> --by <name> --reason "..."   # send an approved run back to a stage
 agenticrig report <KEY>                                 # delivery report now (also written at release approval)
 agenticrig status <KEY>
-agenticrig kill [<KEY>]                                 # stop before the next step (delete the KILL file to resume)
+agenticrig kill [<KEY>]                                 # stop now: a running agent aborts within seconds; no gate, publish, commit or push until cleared
+agenticrig unkill [<KEY>] --by <name> [--reason "..."]  # clear the kill switch (recorded in the audit log)
 agenticrig verify-audit <KEY> [--memory]                # check the audit hash chain (and agent memory)
 agenticrig doctor                                       # config, model, Jira, GitHub, pack plugins and repo checks
 agenticrig ui [--repo <path>] [--port 4317]             # web console: pick an epic or story, run it, approve gates, replay recorded runs
@@ -177,6 +178,7 @@ agenticrig run <KEY> --refresh-memory --reason "..."    # re-pin a resumed run's
 Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` and `node dist/cli.js ...`.
 
 - **Planning gates** are `requirements`, `epic` and `backlog` (requests under `.agenticrig/plans/<EPIC>/gates/`). **Delivery gates** are `spec`, `design`, `merge` and `release`. By default: low risk has none, medium has `spec`, high has `spec`, `design` and `release`. Without `--interactive`, a gate writes a request under `.agenticrig/runs/<KEY>/gates/` and the run pauses; `approve` records the decision and `run` continues.
+- **Kill switch.** `kill <KEY>` (or the console's Kill button) writes `.agenticrig/runs/<KEY>/KILL`; `kill` with no key stops every plan and run in the repository. A running agent session is aborted within about a second, and every step with effects outside the harness checks the switch first: each agent attempt, each gate (no decision is taken or acted on), document rendering, Confluence and Jira publishing (checked between every Jira write, with progress saved), commit, push and pull request. A resumed plan or run checks it at the start, even with nothing left to run. `approve` refuses while it is set. `unkill <KEY> --by <name>` clears it; setting and clearing are both recorded in the plan's and run's audit logs. In the console, Kill also ends the process if it has not stopped by itself after 20 seconds, a red banner shows who set it and when, Start and the gate buttons are locked, and **Clear kill switch** clears it.
 - **Separation of duties:** whoever started a high-risk run cannot approve its gates.
 - **Answering open questions at a gate.** Agents record questions only a person can answer (requirements, intake, design). Each gate request lists the ones still open, each with a stable id (`Q` and six hex characters). Answer them with the decision: `agenticrig approve MYHLTH-10 requirements --by po@example.com --answer Qde0a0e="Clinical alerts and security notices only."`, or in the console's Decisions tab. An answer is a decision: it is screened like any people-written input (a secret or personal-data hit refuses it, and nothing is recorded), kept on the plan or run, removed from the open questions, shown to every later stage as a decision that holds over earlier text, and written into the documents and Jira built after it (requirements and epic in a "Decisions" table, the stories page, the published epic, the run's Jira comments). Approving records the answers and moves on; sending back (`--reject`) also makes the stage rework its own output to agree with them. The audit log records which questions were answered, by whom and at which gate, not the answer text.
 - **Change propagation:** edit `specs/<KEY>.md` and run again. Every downstream stage is marked stale and re-runs, and gates are asked again.
@@ -216,7 +218,7 @@ What each mode needs:
 2. **Find the work item.** The backlog shows each epic with its stories under it (from the Jira parent field), and a group for items in no epic. Search by key, words or label; expand or collapse the groups. In Live, **Refresh** reloads the backlog from Jira, and stories a plan publishes appear under their epic when it finishes.
 3. **Select it.** An epic goes to the **plan lane** (requirements, epic, stories, then the Jira backlog); a story to the **delivery lane** (intake, discovery, design, test, build, review, release). The header shows the item's epic, its risk tier with the rule that set it, and which gates apply.
 4. **Replay:** press Play. **Step** moves one event, **Next gate** runs to the next gate, and the speed control goes up to 10x. At a gate, the card shows the recorded decision (for example "approved by product.owner@example.com"); Approve continues.
-5. **Live:** press Start. Tick **Dry run** for the offline agent (ticked by default when no model key is set). The **Console** tab shows the CLI's output. **Kill switch** stops a run before its next step.
+5. **Live:** press Start. Tick **Dry run** for the offline agent (ticked by default when no model key is set). The **Console** tab shows the CLI's output. **Kill switch** stops the plan or run now: its agent aborts within seconds, and a banner at the top says who stopped it. Nothing can be started or decided until someone enters their name and presses **Clear kill switch**.
 6. **Decide in the Decisions tab.** When a gate waits, the Activity panel switches to **Decisions** (a badge stays on the tab until it is decided). It shows the gate request and its evidence and every open question, each with an answer box. Enter your name or email, answer what you can, add a comment if you like, then **Approve and continue** or **Send back**. Answers become decisions that the next stages, the documents and Jira use; sending back makes the stage rework its output to match them. Below the gate: the questions still open, and every decision so far with who made it, when, the comment and the answers. The harness's rules still apply, so a high-risk run's requester cannot approve its own gates, and the tab says why if a decision is refused. In a replay, the tab shows each recorded decision and its answers.
 7. **Read the results.** Under the diagram: model cost, agent attempts, checks passed and failed, guard blocks, gate decisions and audit records. **Activity** has the audit trail, the console and the decisions. **Stage** has each stage's output documents (spec, design and ADRs, requirements, epic, stories, release notes, delivery report, traceability), its checks and guard blocks with the reasons, the skills it loaded, and the run's evidence. Click a stage in the diagram to see it.
 
@@ -250,6 +252,7 @@ The console listens on `127.0.0.1` only and rejects requests with any other `Hos
 | Live is greyed out | The page was opened from a file or an export, which replays only: start it with `agenticrig ui` |
 | "The harness refused to continue" | The plan or run started in the other mode (dry run or live): use **Start over** |
 | A gate decision is refused | On high risk, whoever started the run cannot approve it: approve under another person's name. Answers that look like a secret or personal data are refused too: use synthetic values |
+| "Kill switch is set" | Someone stopped the plan or run: press **Clear kill switch** in the console, or run `agenticrig unkill <KEY> --by <name>` |
 | New stories do not appear under their epic | Press **Refresh**; the backlog is cached for 30 seconds |
 | The page looks out of date after an update | Restart `agenticrig ui` and reload the page |
 
@@ -321,7 +324,7 @@ src/
   util/           exec.ts, lock.ts (advisory file locks)
 prompts/          common.md (shared operating principles), one role prompt (the contract) per stage, delivery and planning, and reflection.md
 packs/            core (generic SDLC skills) and hls (bundled vertical pack with its own PackPlugin in packs/hls/src/)
-test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, hardening, sandbox, modes, gate answers, web console, orchestrator end to end)
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, hardening, sandbox, modes, gate answers, kill switch, web console, orchestrator end to end)
 ```
 
 ## Validation results on the Jira issue

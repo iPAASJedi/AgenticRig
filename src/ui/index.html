@@ -9,6 +9,7 @@
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1a1f);--ink:light-dark(#1b2a33,#e6eef0);--mute:light-dark(#5c6b73,#9db0b6);--line:light-dark(#d5e3e6,#24404a);--panel:light-dark(#e8f2f3,#132a32);--teal:#0b4f5c;--teal2:light-dark(#0b4f5c,#7cc4cf);--green:#2a9d8f;--orange:#e4572e;--amber:#f2a541;--sky:#9fc2c9;--card:light-dark(#ffffff,#0f2128)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 Calibri,"Segoe UI",Carlito,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:Cambria,Georgia,"Times New Roman",serif;font-weight:700;line-height:1.1;margin:0}
@@ -190,6 +191,20 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
   </div>
 </div>
 <p id="honest"></p>
+<style>
+#killBar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;border-radius:12px;background:#7a1d08;color:#fff}
+#killBar b{font-size:17px}
+#killBar span{flex:1 1 260px;font-size:15px}
+#killBar input{flex:0 1 240px;min-height:40px;background:#fff;color:#1b2a33;border:0}
+#killBar button{min-height:40px;border:0;border-radius:8px;padding:0 14px;font-weight:700;background:#fff;color:#7a1d08}
+#kill{background:#7a1d08!important;color:#fff;border-color:#7a1d08!important;font-weight:700}
+</style>
+<div id="killBar" role="alert" hidden>
+  <b>Kill switch set</b>
+  <span id="killText"></span>
+  <input type="text" id="unkillBy" placeholder="Your name or email" autocomplete="email" aria-label="Your name or email, to clear the kill switch">
+  <button id="unkillBtn">Clear kill switch</button>
+</div>
 
 <div class="rig">
   <div>
@@ -567,6 +582,11 @@ function apply(e) {
       if (e.status === "rejected" && e.gate) { const s = Object.entries(LANES[V.lane].gateAfter).find(([, g]) => g === e.gate)?.[0]; if (s && V.stages[s]) V.stages[s].s = "retry"; }
       feed("gt", "◆", e.text + (e.comment ? `: "${e.comment}"` : "")); break;
     }
+    case "kill":
+      flash("kill", e.status === "cleared" ? "on" : "bad");
+      feed(e.status === "cleared" ? "pass" : "deny", e.status === "cleared" ? "✓" : "■", e.text);
+      if (e.status === "stopped" && e.stage && V.stages[e.stage]?.s === "running") V.stages[e.stage].s = "pending";
+      break;
     case "rework": {
       flash("rework", "hot");
       const ids = LANES[V.lane].stages.map(([id]) => id);
@@ -801,7 +821,8 @@ function startPolling(fresh) {
   if (!CONSOLE || !S.item) return;
   // Every (re)start rebuilds the view from the run's whole audit log, once.
   const gen = (S.live.gen = (S.live.gen || 0) + 1);
-  S.live.since = 0; S.live.logFrom = 0; S.rec = null;
+  S.live.since = 0; S.live.logFrom = 0; S.rec = null; S.live.killed = null;
+  $("killBar").hidden = true; $("gApprove").disabled = false; $("gReject").disabled = false;
   resetView(S.item.lane, S.item.tier, S.item.gates);
   if (!fresh) $("log").textContent = "";
   const key = S.item.key, lane = S.item.lane;
@@ -821,9 +842,10 @@ function startPolling(fresh) {
         if (r.job.lines.length) { $("log").textContent += r.job.lines.join("\n") + "\n"; S.live.logFrom = r.job.lineCount; const lb = $("logBody"); lb.scrollTop = lb.scrollHeight; }
       }
       S.live.pending = r.pendingGate || null;
+      S.live.killed = r.killed || null;
       const running = r.job?.running;
       $("start").disabled = !!running;
-      $("kill").hidden = !running;
+      $("kill").hidden = !!S.live.killed || !(running || r.recording);
       $("modeNote").textContent = running ? `Running: agenticrig ${lane === "plan" ? "plan" : "run"} ${key}${r.job.dryRun ? " --dry-run" : ""}` : r.recording ? `${key}: ${r.recording.status}${S.live.pending ? `, waiting at gate ${S.live.pending.gate}` : ""}` : `${key}: not started`;
       lockMode(r.recording, running);
       // A plan that just published its stories: show them under the epic.
@@ -835,6 +857,7 @@ function startPolling(fresh) {
         $("start").disabled = finished;
       }
       if (r.job && !running && r.job.exitCode === 3) $("startText").textContent = "The harness refused to continue: see the console. Use Start over to change mode.";
+      renderKill(running);
       render();
       S.live.polling = setTimeout(poll, running ? 1000 : 3000);
     } catch (e) { $("modeNote").textContent = `Console: ${e.message}`; S.live.polling = setTimeout(poll, 4000); }
@@ -872,7 +895,32 @@ async function decideLive(reject) {
     await startLive();
   } catch (e) { $("gateMsg").textContent = e.message; }
 }
-$("kill").onclick = async () => { if (!S.item) return; const r = await api("/api/kill", { key: S.item.key }).catch((e) => ({ output: e.message })); $("log").textContent += (r.output || "") + "\n"; };
+$("kill").onclick = async () => {
+  if (!S.item) return;
+  $("kill").disabled = true;
+  const r = await api("/api/kill", { key: S.item.key, by: $("approver").value.trim() || $("unkillBy").value.trim() }).catch((e) => ({ output: e.message }));
+  $("log").textContent += (r.output || "") + "\n";
+  $("kill").disabled = false;
+  startPolling(true);
+};
+// While the kill switch is set: say so at the top, and nothing can be started or decided.
+function renderKill(running) {
+  const k = S.mode === "live" ? S.live.killed : null;
+  $("killBar").hidden = !k;
+  if (!k) return;
+  $("killText").textContent = `${k}. ${running ? "The running agent is being stopped." : "Nothing runs, and no gate can be decided or published, until it is cleared."}`;
+  $("start").disabled = true;
+  $("start").textContent = `${S.item?.key || ""} is killed: clear the kill switch to continue`;
+  $("gApprove").disabled = true; $("gReject").disabled = true; $("overBox").hidden = true;
+  $("gateMsg").textContent = "The kill switch is set: clear it at the top of the page before deciding.";
+}
+$("unkillBtn").onclick = async () => {
+  const by = $("unkillBy").value.trim() || $("approver").value.trim();
+  if (!by) { $("killText").textContent = "Enter your name or email: clearing the kill switch is recorded with a person's identity."; $("unkillBy").focus(); return; }
+  const r = await api("/api/unkill", { key: S.item.key, by }).catch((e) => ({ ok: false, output: e.message }));
+  $("log").textContent += (r.output || "") + "\n";
+  if (r.ok) { S.live.killed = null; $("gApprove").disabled = false; $("gReject").disabled = false; $("gateMsg").textContent = ""; startPolling(true); }
+};
 
 function lockMode(rec, running) {
   const exists = !!(rec && rec.mode);
@@ -908,6 +956,7 @@ function setMode(m) {
   $("liveOpts").hidden = m !== "live";
   for (const id of ["play", "step", "toGate", "restart", "speed"]) $(id).disabled = m === "live";
   $("kill").hidden = true;
+  $("killBar").hidden = true;
   $("modeNote").textContent = m === "live" ? `Live on ${S.info?.repo || "this repo"}: ${S.info?.jira ? "Jira connected" : "no Jira credentials"}, ${S.info?.model ? `model via ${S.info.provider}` : "no model key (use dry run)"}.` : "Plays back recorded runs.";
   if (S.item) select(S.item.key);
 }

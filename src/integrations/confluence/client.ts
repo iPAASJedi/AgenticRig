@@ -52,7 +52,9 @@ export class ConfluenceClient {
       const text = await res.text().catch(() => "");
       throw new ConfluenceError(`Confluence ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`, res.status);
     }
-    return (res.status === 204 ? undefined : await res.json()) as T;
+    // Some calls succeed with no body (204, and 201 from "create issue link"): nothing to parse.
+    const text = await res.text();
+    return (text.trim() ? JSON.parse(text) : undefined) as T;
   }
 
   private ref(p: RawPage): PageRef {

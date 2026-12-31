@@ -154,3 +154,29 @@ test("UI5: the console's backlog from Jira carries each story's parent epic", as
   assert.match(body, /"parent"/, "asks Jira for the parent field");
   assert.deepEqual(rows.map((r) => [r.key, r.lane, r.parent ?? null]), [["MYHLTH-1", "plan", null], ["MYHLTH-4", "delivery", null], ["MYHLTH-6", "delivery", "MYHLTH-1"]]);
 });
+
+test("UI6: the console's Kill stops a process that does not stop by itself, shows the kill, and clearing it needs a name", async () => {
+  const repo = repoWithRun();
+  const fake = join(repo, "slow-cli.mjs");
+  // "run" hangs (a stuck network call, say); "kill" writes the file as the real CLI does; "unkill" exits 0.
+  writeFileSync(fake, `import { writeFileSync, mkdirSync } from "node:fs"; const [cmd, key] = process.argv.slice(2);
+if (cmd === "run") setInterval(() => {}, 1000);
+if (cmd === "kill") { mkdirSync(${JSON.stringify(join(repo, ".agenticrig", "runs"))} + "/" + key, { recursive: true }); writeFileSync(${JSON.stringify(join(repo, ".agenticrig", "runs"))} + "/" + key + "/KILL", "killed by ops@example.com at now\\n"); console.log("Kill switch set"); }
+if (cmd === "unkill") console.log("cleared");\n`);
+  const c = await startConsole({ repo, harnessRoot: HARNESS_ROOT, lc: await lc(), port: 0, cli: [process.execPath, fake], killGraceMs: 300 });
+  try {
+    const base = `http://127.0.0.1:${c.port}`;
+    const post = (path: string, body: unknown) => fetch(base + path, { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify(body) });
+    assert.equal((await post("/api/start", { key: "DEMO-7", lane: "delivery", dryRun: true })).status, 202);
+    assert.equal((await post("/api/kill", { key: "DEMO-7", by: "ops@example.com" })).status, 200);
+    await new Promise((r) => setTimeout(r, 900));
+    const live = await (await fetch(`${base}/api/live/DEMO-7?lane=delivery`)).json();
+    assert.equal(live.job.running, false, "the stuck process was stopped after the grace period");
+    assert.ok(live.job.lines.some((l: string) => /still running after the kill switch: process stopped/.test(l)));
+    assert.match(live.killed, /killed by ops@example\.com/, "the page is told the item is killed");
+    assert.equal((await post("/api/unkill", { key: "DEMO-7" })).status, 400, "clearing needs a person's name");
+    assert.equal((await post("/api/unkill", { key: "DEMO-7", by: "ops@example.com" })).status, 200);
+  } finally {
+    await c.close();
+  }
+});

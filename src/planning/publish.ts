@@ -59,12 +59,20 @@ function summaryMarkdown(s: PlanState): string {
  * Write the approved plan to Jira. Idempotent and resumable: progress is saved in `s.published`
  * after every call (via `save`), so a failure part-way can be re-run without duplicates.
  */
-export async function publishPlan(jira: JiraClient, s: PlanState, cfg: PlanningConfig, projectKey: string, save: () => void, log: (m: string) => void): Promise<void> {
+/** Thrown when the kill switch is set part-way through publishing; progress up to it is saved. */
+export class PublishHalted extends Error {
+  constructor() { super("Kill switch set during publishing"); this.name = "PublishHalted"; }
+}
+
+export async function publishPlan(jira: JiraClient, s: PlanState, cfg: PlanningConfig, projectKey: string, save: () => void, log: (m: string) => void, halted: () => boolean = () => false): Promise<void> {
+  if (halted()) throw new PublishHalted();
   if (s.published.originalDescription === undefined && cfg.epicUpdate === "description") {
     s.published.originalDescription = await jira.getDescriptionAdf(s.epicKey);
     save();
   }
   for (const w of publishPlanPayloads(s, cfg, projectKey)) {
+    // Checked before every write, so a kill stops publishing between two Jira calls.
+    if (halted()) throw new PublishHalted();
     if (w.action === "update-epic" && !s.published.epicUpdatedAt) {
       const p = w.payload as { fields: Record<string, unknown>; update: Record<string, unknown> };
       await jira.updateIssue(s.epicKey, p.fields, p.update);

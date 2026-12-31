@@ -29,7 +29,7 @@ import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
 import { DRY_RUN_GATE_NOTE, archiveDir, modeMismatch, modeOf, recordedMode } from "./mode.js";
 import { answerInputs, answersFeedback, mergeAnswers, openQuestions, recordAnswers, screenAnswers, type GateAnswer, type GateQuestion } from "../gates/answers.js";
-import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
+import { ensureHarnessDir, killReason, killed, loadState, runDir, saveState, watchKill, type RunState } from "./state.js";
 import { loadPlan } from "../planning/state.js";
 import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident, type MemoryFacts } from "../reporting/delivery.js";
 import { captureEpisodes, cleanDetail, errorCode } from "../memory/recorder.js";
@@ -380,6 +380,8 @@ export class Orchestrator {
     this.d.log(`Run ${s.runId} | ${item.key}: ${item.summary} | tier ${s.tier}${this.d.dryRun ? " | DRY RUN" : ""}`);
     if (s.status !== "done") await this.memoryStart(s);
 
+    // Checked again before every step with effects: a resumed run with nothing left to run stops here too.
+    if (killed(repo, issueKey)) return this.stop(s, "killed", killReason(repo, issueKey));
     const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]) } : {};
     // Drift is judged against every scope already agreed: earlier stages, and work kept from a previous pass.
     // Harness-written planning documents (docs/agenticrig/<EPIC>/) are not agent drift; agents still cannot write there (write scope).
@@ -398,6 +400,7 @@ export class Orchestrator {
           || (!this.d.dryRun && cur.status === "passed" && ((st.id === "build" && !s.commit) || (st.id === "review" && !!this.d.github && !s.pullRequestUrl)));
         // Report validation results the issue does not have yet (stages that passed before reporting was on).
         if (cur.status === "passed" && !s.validationPosted?.includes(st.id)) await this.postValidation(st.id, "passed", cur.attempts, cur.sensors ?? [], [], s);
+        if (owed && killed(repo, issueKey)) return this.stop(s, "killed", killReason(repo, issueKey));
         if (owed && !(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
         if (!(await this.checkGate(st, s, item))) return this.finish(s);
         continue;
@@ -407,7 +410,7 @@ export class Orchestrator {
         this.d.log(`- ${st.id}: skipped for ${s.tier} risk`);
         continue;
       }
-      if (killed(repo, issueKey)) return this.stop(s, "killed", "Kill switch is set.");
+      if (killed(repo, issueKey)) return this.stop(s, "killed", killReason(repo, issueKey));
       if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Run budget exhausted.");
 
       const passed = await this.runStage(st, s, item, mcpServers, allowedScope);
@@ -419,6 +422,8 @@ export class Orchestrator {
         if (after === "killed" || after === "budget-stopped") return this.finish(s);
         return this.escalate(s, st.id);
       }
+      // Set while the agent worked: stop before commit, push, pull request or publishing.
+      if (killed(repo, issueKey)) return this.stop(s, "killed", killReason(repo, issueKey));
       if (!(await this.afterStageSafely(st.id, s, item))) return this.finish(s);
       if (!(await this.checkGate(st, s, item))) return this.finish(s);
     }
@@ -466,9 +471,12 @@ export class Orchestrator {
     this.d.log(`- ${st.id}: started (write scope: ${policy.writeScope.join(", ") || "read-only"})`);
 
     for (let attempt = 1; attempt <= this.cfg.budgets.maxAttemptsPerStage; attempt++) {
-      if (killed(this.d.repo, s.issueKey)) { s.status = "killed"; s.reason = "Kill switch is set."; return false; }
+      if (killed(this.d.repo, s.issueKey)) { s.status = "killed"; s.reason = killReason(this.d.repo, s.issueKey); this.audit.write({ type: "run.killed", runId: s.runId, stage: st.id, attempt, reason: s.reason }); return false; }
       stage.attempts = attempt;
       this.audit.write({ type: "stage.attempt", runId: s.runId, stage: st.id, attempt });
+      // The kill switch aborts this agent session within a second or so, not only the next attempt.
+      const abort = new AbortController();
+      const unwatch = watchKill(this.d.repo, s.issueKey, abort);
       const res = await this.d.runner.run({
         runId: s.runId, stage: st, role, prompt, cwd: this.d.repo,
         model: st.model ?? this.cfg.models.default,
@@ -477,10 +485,18 @@ export class Orchestrator {
         outputSchema: STAGE_OUTPUT_SCHEMAS[st.id] ?? DEFAULT_OUTPUT_SCHEMA,
         resumeSessionId: resume,
         extraAllowedTools: extraTools,
-        mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skills.map((k) => k.qualified), abort: new AbortController(),
-      });
+        mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skills.map((k) => k.qualified), abort,
+      }).finally(unwatch);
       stage.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
+      if (abort.signal.aborted || killed(this.d.repo, s.issueKey)) {
+        stage.status = "pending";
+        s.status = "killed";
+        s.reason = killReason(this.d.repo, s.issueKey);
+        this.audit.write({ type: "run.killed", runId: s.runId, stage: st.id, attempt, during: true, reason: s.reason });
+        this.d.log(`STOPPED: ${st.id} attempt ${attempt} was ${abort.signal.aborted ? "aborted" : "discarded"}: ${s.reason}`);
+        return false;
+      }
       stage.sessionId = res.sessionId;
       stage.denials = [...(stage.denials ?? []), ...res.denials];
       stage.skillsUsed = [...new Set([...(stage.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
@@ -880,6 +896,8 @@ export class Orchestrator {
     const gate = st.gate as GateId | undefined;
     if (!gate || !gatesFor(s.tier, this.cfg.gates).includes(gate)) return true;
     if (s.gates[gate]?.status === "approved") return true;
+    // No decision is taken, or acted on, while the kill switch is set.
+    if (killed(this.d.repo, s.issueKey)) { this.stop(s, "killed", killReason(this.d.repo, s.issueKey)); return false; }
     const a = artifactPaths(s.issueKey);
     const summary = [
       this.d.dryRun ? DRY_RUN_GATE_NOTE : "",

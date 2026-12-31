@@ -14,14 +14,14 @@ import { feedbackPrompt, skillsSection } from "../orchestrator/prompt.js";
 import { describeHits, describeSignals, fence, screenInputs } from "../guards/untrusted.js";
 import { modelAccessError } from "../agents/modelErrors.js";
 import { ruleTier } from "../orchestrator/risk.js";
-import { ensureHarnessDir, killed } from "../orchestrator/state.js";
+import { ensureHarnessDir, killReason, killed, watchKill } from "../orchestrator/state.js";
 import { DRY_RUN_GATE_NOTE, archiveDir, modeMismatch, modeOf, recordedMode } from "../orchestrator/mode.js";
 import { answerInputs, answersFeedback, decisionsSection, mergeAnswers, openQuestions, recordAnswers, screenAnswers, type GateAnswer } from "../gates/answers.js";
 import { Budget } from "../budget/budget.js";
 import { SECRET_SENSOR, formatHits, scanText } from "../sensors/patterns.js";
 import type { SensorResult } from "../sensors/runner.js";
 import { currentUser } from "../util/exec.js";
-import { publishPlan, publishPlanPayloads } from "./publish.js";
+import { PublishHalted, publishPlan, publishPlanPayloads } from "./publish.js";
 import type { ConfluenceClient } from "../integrations/confluence/client.js";
 import { ConfluencePublisher, pageBody } from "../integrations/confluence/publisher.js";
 import { captureEpisodes, cleanDetail, errorCode } from "../memory/recorder.js";
@@ -386,9 +386,11 @@ export class Planner {
     const children = this.d.jira && !this.d.dryRun ? await this.d.jira.children(epicKey).catch(() => []) : [];
     const mcpServers: Record<string, McpServerConfig> = this.d.jira && !this.d.dryRun ? { jira: jiraMcpServer(this.d.jira, this.inputSensors()) } : {};
 
+    // Checked again before every step with effects: a resumed plan with nothing left to run stops here too.
+    if (killed(repo, epicKey)) return this.stop(s, "killed", killReason(repo, epicKey));
     for (const stage of PLAN_STAGES) {
       if (s.stages[stage]?.status !== "passed") {
-        if (killed(repo, epicKey)) return this.stop(s, "killed", "Kill switch is set.");
+        if (killed(repo, epicKey)) return this.stop(s, "killed", killReason(repo, epicKey));
         if (this.budget.level() === "breach") return this.stop(s, "budget-stopped", "Budget exhausted.");
         const ok = await this.runStage(stage, s, item, children, brief, mcpServers);
         savePlan(repo, s);
@@ -399,6 +401,8 @@ export class Planner {
           if (after === "killed" || after === "budget-stopped") return this.finish(s);
           return this.escalate(s, stage);
         }
+        // Set while the agent worked: stop before writing documents or publishing anything.
+        if (killed(repo, epicKey)) return this.stop(s, "killed", killReason(repo, epicKey));
         const docs = this.render(s, item);
         this.audit.write({ type: "plan.rendered", runId: s.planId, stage, docs });
         if (stage === "epic") await this.publishEpicPage(s, item);
@@ -407,6 +411,7 @@ export class Planner {
       if (!(await this.checkGate(stage, s, item))) return this.finish(s);
     }
 
+    if (killed(repo, epicKey)) return this.stop(s, "killed", killReason(repo, epicKey));
     const projectKey = this.cfg.jira.projectKey ?? epicKey.split("-")[0];
     if (this.d.dryRun || !this.d.jira) {
       const preview = join(dir, "publish-preview.json");
@@ -420,8 +425,9 @@ export class Planner {
     this.d.log(`Publishing to Jira project ${projectKey}:`);
     this.audit.write({ type: "plan.publish.start", runId: s.planId, project: projectKey });
     try {
-      await publishPlan(this.d.jira, s, this.cfg.planning, projectKey, () => savePlan(repo, s!), this.d.log);
+      await publishPlan(this.d.jira, s, this.cfg.planning, projectKey, () => savePlan(repo, s!), this.d.log, () => killed(repo, epicKey));
     } catch (e) {
+      if (e instanceof PublishHalted) return this.stop(s, "killed", `${killReason(repo, epicKey)} Publishing stopped part-way; progress is saved, so running plan again after clearing it finishes without duplicates.`);
       this.audit.write({ type: "plan.publish.failed", runId: s.planId, error: String(e), published: s.published.stories });
       s.status = "escalated";
       s.reason = `Publishing stopped part-way: ${e instanceof Error ? e.message : e}. Progress is saved; fix the cause and run plan again to finish without duplicates.`;
@@ -430,6 +436,7 @@ export class Planner {
     }
     this.render(s, item);
     s.status = "published";
+    if (killed(repo, epicKey)) { this.d.log("  Kill switch set: Jira is published; Confluence pages are left for the next run."); return this.finish(s); }
     await this.publishStoryPages(s);
     await this.publishStoriesPage(s);
     await this.publishEpicPage(s, item);
@@ -465,17 +472,28 @@ export class Planner {
     st.attempts = 0;
     this.d.log(`- ${stage}: started (read-only)`);
     for (let attempt = 1; attempt <= this.cfg.budgets.maxAttemptsPerStage; attempt++) {
-      if (killed(this.d.repo, s.epicKey)) { s.status = "killed"; s.reason = "Kill switch is set."; return false; }
+      if (killed(this.d.repo, s.epicKey)) { s.status = "killed"; s.reason = killReason(this.d.repo, s.epicKey); this.audit.write({ type: "plan.killed", runId: s.planId, stage, attempt, reason: s.reason }); return false; }
       st.attempts = attempt;
       this.audit.write({ type: "stage.attempt", runId: s.planId, stage, attempt });
+      // The kill switch aborts this agent session within a second or so, not only the next attempt.
+      const abort = new AbortController();
+      const unwatch = watchKill(this.d.repo, s.epicKey, abort);
       const res = await this.d.runner.run({
         runId: s.planId, stage: { id: stage, tools: READ_ONLY_TOOLS, maxTurns: p.maxTurns }, role, prompt, cwd: this.d.repo,
         model: p.model ?? this.cfg.models.default, maxBudgetUsd: Math.max(0.01, this.budget.remainingUsd()),
         policy, audit: this.audit, outputSchema: PLAN_OUTPUT_SCHEMAS[stage], resumeSessionId: resume,
-        extraAllowedTools: extraTools, mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skillsFor(this.lc, stage).map((k) => k.qualified), abort: new AbortController(),
-      });
+        extraAllowedTools: extraTools, mcpServers: stageMcp, pluginPaths: this.lc.packPaths, skills: skillsFor(this.lc, stage).map((k) => k.qualified), abort,
+      }).finally(unwatch);
       st.costUsd += res.costUsd;
       s.costUsd += res.costUsd;
+      if (abort.signal.aborted || killed(this.d.repo, s.epicKey)) {
+        st.status = "pending";
+        s.status = "killed";
+        s.reason = killReason(this.d.repo, s.epicKey);
+        this.audit.write({ type: "plan.killed", runId: s.planId, stage, attempt, during: true, reason: s.reason });
+        this.d.log(`STOPPED: ${stage} attempt ${attempt} was ${abort.signal.aborted ? "aborted" : "discarded"}: ${s.reason}`);
+        return false;
+      }
       st.sessionId = res.sessionId;
       st.denials = [...(st.denials ?? []), ...res.denials];
       st.skillsUsed = [...new Set([...(st.skillsUsed ?? []), ...(res.skillsUsed ?? [])])];
@@ -545,7 +563,12 @@ export class Planner {
   /** Returns false when the plan must pause or stop at this stage's gate. */
   private async checkGate(stage: PlanStageId, s: PlanState, item: WorkItem): Promise<boolean> {
     const gate = GATE_AFTER[stage];
-    if (!this.gateApplies(gate, s) || s.gates[gate]?.status === "approved") return true;
+    if (!this.gateApplies(gate, s) || s.gates[gate]?.status === "approved") {
+      if (killed(this.d.repo, s.epicKey)) { this.stop(s, "killed", killReason(this.d.repo, s.epicKey)); return false; }
+      return true;
+    }
+    // No decision is taken, or acted on, while the kill switch is set.
+    if (killed(this.d.repo, s.epicKey)) { this.stop(s, "killed", killReason(this.d.repo, s.epicKey)); return false; }
     const g = this.gateSummary(gate, s, item);
     const summary = this.d.dryRun ? `${DRY_RUN_GATE_NOTE}\n${g.summary}` : g.summary;
     const evidence = g.evidence;

@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import type { LoadedConfig } from "../config/load.js";
 import type { RiskTier } from "../config/schema.js";
 import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
-import { ensureHarnessDir, harnessDir, runDir } from "../orchestrator/state.js";
+import { ensureHarnessDir, harnessDir, killInfo, runDir } from "../orchestrator/state.js";
 import { gatesFor, ruleTier } from "../orchestrator/risk.js";
 import { PLAN_GATES, planDir } from "../planning/state.js";
 import { MAX_ANSWERS, MAX_ANSWER_CHARS, isQuestionId } from "../gates/answers.js";
@@ -36,6 +36,8 @@ export interface ConsoleOptions {
   jira?: JiraClient;
   /** How to run the CLI: [executable, ...args]. Defaults to this harness's src/cli.ts through tsx. */
   cli?: string[];
+  /** How long a killed job may take to stop by itself before the console ends it (default 20 s). */
+  killGraceMs?: number;
   log?: (m: string) => void;
 }
 
@@ -196,6 +198,7 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
           job: job ? { lane: job.lane, running: job.exitCode === undefined, exitCode: job.exitCode ?? null, dryRun: job.dryRun, startedAt: job.startedAt, lines: job.lines.slice(logFrom), lineCount: job.lines.length } : null,
           recording: r ? { ...r, events: r.events.filter((e) => e.seq > since), docs: url.searchParams.has("docs") ? r.docs : {} } : null,
           pendingGate: pendingGate(o.repo, key, lane),
+          killed: killInfo(o.repo, key) ?? null,
         });
       }
       if (req.method === "POST" && path === "/api/start") {
@@ -244,8 +247,24 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       if (req.method === "POST" && path === "/api/kill") {
         const b = await readBody(req);
         if (!isIssueKey(b.key)) return send(res, 400, { error: "Give an issue key." });
-        const r = await runCliOnce(["kill", b.key]);
+        const by = String(b.by ?? "").trim().slice(0, 120);
+        const r = await runCliOnce(["kill", b.key, ...(by ? ["--by", by] : [])]);
+        // The running plan or run aborts its agent and stops by itself within seconds; if it has not
+        // stopped after KILL_GRACE_MS (stuck in a network call, say), the console ends the process.
+        const job = jobs.get(b.key);
+        if (job && job.exitCode === undefined) {
+          const t = setTimeout(() => { if (job.exitCode === undefined) { job.lines.push("[console] still running after the kill switch: process stopped"); job.child.kill("SIGTERM"); } }, o.killGraceMs ?? 20_000);
+          t.unref?.();
+        }
         return send(res, r.code === 0 ? 200 : 500, { ok: r.code === 0, output: r.output });
+      }
+      if (req.method === "POST" && path === "/api/unkill") {
+        const b = await readBody(req);
+        const by = String(b.by ?? "").trim().slice(0, 120), reason = String(b.reason ?? "").trim().slice(0, 500);
+        if (!isIssueKey(b.key)) return send(res, 400, { error: "Give an issue key." });
+        if (!by) return send(res, 400, { error: "Clearing the kill switch carries a person's identity: give a name or email." });
+        const r = await runCliOnce(["unkill", b.key, "--by", by, ...(reason ? ["--reason", reason] : [])]);
+        return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, output: r.output });
       }
       return send(res, 404, { error: "Not found." });
     } catch (e) {

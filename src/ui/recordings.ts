@@ -134,6 +134,12 @@ export function normalizeEvents(lines: string[], repoNow: string): RecEvent[] {
       }
       case "gate":
         out.push({ ...base, k: "gate", gate: e.gate, status: e.status, by: e.by, comment: e.comment, text: e.status === "pending" ? `Gate ${e.gate}: waiting for a person` : `Gate ${e.gate}: ${e.status}${e.by ? ` by ${e.by}` : ""}` }); break;
+      case "kill.set":
+        out.push({ ...base, k: "kill", by: e.by, text: `Kill switch set by ${e.by}` }); break;
+      case "kill.cleared":
+        out.push({ ...base, k: "kill", status: "cleared", by: e.by, text: `Kill switch cleared by ${e.by}${e.reason ? `: ${e.reason}` : ""}` }); break;
+      case "plan.killed": case "run.killed":
+        out.push({ ...base, k: "kill", stage: e.stage, status: "stopped", text: e.during ? `Stopped: ${e.stage} attempt ${e.attempt} aborted by the kill switch` : `Stopped by the kill switch${e.stage ? ` before ${e.stage}` : ""}` }); break;
       case "gate.answers":
         out.push({ ...base, k: "answers", gate: e.gate, by: e.by, text: `Gate ${e.gate}: ${(e.answered ?? []).length} open question(s) answered by ${e.by}` }); break;
       case "gate.answers-refused":
