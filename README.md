@@ -25,7 +25,7 @@ The harness sits between the people who start and approve work and the systems i
 
 <img width="468" height="500" alt="image" src="https://github.com/user-attachments/assets/40c275a0-03e4-48dc-a129-470ae0db86c0" />
 
-Read it top down: engineers start runs from the CLI; the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository. Code intelligence, proposed, gives the stages the language servers’ navigation and diagnostics.
+Read it top down: engineers start runs from the CLI or the [web console](#web-console); the orchestrator, which is code, runs each stage as one agent session, holds it to its guides and sensors, stops at the approvers’ gates, and only then writes to the integrations. Packs add vertical rules, and every step leaves evidence in the target repository. Code intelligence, proposed, gives the stages the language servers’ navigation and diagnostics.
 
 ## Component view
 The code is split by responsibility so that each control is in one place and can be tested on its own. The guard, for example, is a pure function (policy.ts) that the SDK hooks call, so it is tested without a model.
@@ -121,6 +121,9 @@ npm run typecheck && npm test # 177 tests, no API key needed
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
 
+# Open the web console on a target repo (see Web console below), then go to http://127.0.0.1:4317
+npx tsx src/cli.ts ui --repo /path/to/target/repo
+
 # Run a CLI command contributed by a vertical pack (e.g. HLS pack FHIR R4 checks):
 npx tsx src/cli.ts pack hls validate-fhir test/fixtures/fhir/patient-invalid.json --json
 ```
@@ -182,14 +185,71 @@ Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` an
 
 ## Web console
 
-`agenticrig ui --repo ../MyHealthApp` serves one page at `http://127.0.0.1:4317`. It shows the harness the way the solution overview does (entry points, orchestration, the lane's stages and agent roles with their gates, guides and sensors, pack plugins, the Agent SDK and the models), and lights it up as a run goes.
+The web console is one page for starting, watching and approving AgenticRig work without the terminal. It draws the harness as the solution overview does: entry points, orchestration, the lane's stages and agent roles with their gates, guides and sensors, pack plugins, the Agent SDK and the models. As a run goes, the diagram lights up: the agent at work, skills loading, the guard blocking a tool call, checks passing or failing, a gate waiting for a person, and the outputs reaching Jira, Confluence and GitHub. It is built for demos and for teams who prefer a page to a terminal; everything it does goes through the CLI, so the same rules apply.
 
-- **Pick and run.** The backlog comes from the Jira project (or `.agenticrig/issues/*.json` without credentials), shown as each epic with its stories under it (from the Jira parent field), plus a group for items in no epic, with search and a Refresh button; stories a plan publishes appear under their epic when it finishes. An epic goes to the plan lane (requirements, epic, stories); a story to the delivery lane (intake to release). **Live** starts `agenticrig plan` or `agenticrig run` for real, with an optional dry run (offline agent, nothing written to Jira).
-- **One mode per plan or run.** Once a plan or run exists, the console continues it in the mode it started in and locks the Dry run box; **Start over** is the only way to change mode. Dry-run gates carry a banner: you are approving placeholder content.
-- **Gates in the page.** A waiting gate shows its request and evidence; you approve or reject with your name and a comment. The console calls `agenticrig approve`, so separation of duties still applies, then continues the run. It never passes `--yes`.
-- **Replay.** Recorded runs (`.agenticrig/runs/*`, `.agenticrig/plans/*`, and saved recordings in `.agenticrig/recordings/*.json`) play back from their own state and hash-chained audit log, stage by stage, pausing at each gate. Each recording says what it is: a real run, a dry run, or scripted agent output for a demo.
-- **Export.** `agenticrig ui --export console.html` writes the page with the backlog and recordings embedded: one file that replays offline and can be shared.
-- **Safe by construction.** It listens on loopback only, rejects other `Host` headers, needs a per-start token on every POST, takes issue keys only in the `ABC-123` form, and runs the CLI without a shell. Tool inputs are reduced to a path, pattern, command or skill name before they reach the page; file contents never do.
+### Run it
+
+From the AgenticRig folder, pointed at the repository the agents work on:
+
+```bash
+npm install                                          # once
+npx tsx src/cli.ts doctor --repo ../MyHealthApp      # optional: checks Jira, GitHub, model access and the sandbox
+npx tsx src/cli.ts ui --repo ../MyHealthApp          # then open http://127.0.0.1:4317
+```
+
+- `--port <n>` serves on another port (default 4317); `--config <file>` uses another config, as for every command.
+- Press Ctrl-C to stop it; any run it started is stopped with it. Restart it after pulling new harness code.
+- It reads credentials from `.env` in the AgenticRig folder, like the CLI.
+
+What each mode needs:
+
+| Mode | Needs | What happens |
+| --- | --- | --- |
+| Replay | Nothing beyond the target repo | Recorded runs play back from their own evidence; nothing runs and nothing is written |
+| Live, dry run | Nothing; Jira credentials are optional (backlog and epic titles) | The offline agent writes placeholder content; gates still pause; nothing goes to Jira, Confluence or GitHub |
+| Live | Jira credentials, model access, git credentials and optionally `GITHUB_TOKEN` (see [Quick start](#quick-start)) | Real agents, real checks and gates; the harness writes to Jira, Confluence and GitHub as the CLI does |
+
+### Use it
+
+1. **Choose Replay or Live** at the top right. Live is available only when the page is served by `agenticrig ui`.
+2. **Find the work item.** The backlog shows each epic with its stories under it (from the Jira parent field), and a group for items in no epic. Search by key, words or label; expand or collapse the groups. In Live, **Refresh** reloads the backlog from Jira, and stories a plan publishes appear under their epic when it finishes.
+3. **Select it.** An epic goes to the **plan lane** (requirements, epic, stories, then the Jira backlog); a story to the **delivery lane** (intake, discovery, design, test, build, review, release). The header shows the item's epic, its risk tier with the rule that set it, and which gates apply.
+4. **Replay:** press Play. **Step** moves one event, **Next gate** runs to the next gate, and the speed control goes up to 10x. At a gate, the card shows the recorded decision (for example "approved by product.owner@example.com"); Approve continues.
+5. **Live:** press Start. Tick **Dry run** for the offline agent (ticked by default when no model key is set). The **Console** tab shows the CLI's output. At a gate, the card shows the gate request and its evidence: enter your name or email, add a comment if you like, then **Approve and continue** or **Reject**. The harness's rules still apply, so a high-risk run's requester cannot approve its own gates, and the card says why if a decision is refused. **Kill switch** stops a run before its next step.
+6. **Read the results.** Under the diagram: model cost, agent attempts, checks passed and failed, guard blocks, gate decisions and audit records. **Activity** has the audit trail and the console. **Stage** has each stage's output documents (spec, design and ADRs, requirements, epic, stories, release notes, delivery report, traceability), its checks and guard blocks with the reasons, the skills it loaded, and the run's evidence. Click a stage in the diagram to see it.
+
+### One mode per plan or run
+
+A plan or run keeps the mode it started in. Once one exists, the console continues it in that mode and locks the **Dry run** box; **Start over** is the only way to change mode. It keeps the old plan or run, renamed, as evidence (see `--start-over` under [Commands](#commands)). Dry-run gates carry a banner: you are approving placeholder content, and a live run will not build on it.
+
+### Replay and recordings
+
+The console replays what the target repository already holds: delivery runs in `.agenticrig/runs/<KEY>/`, plans in `.agenticrig/plans/<EPIC>/`, and saved recordings in `.agenticrig/recordings/<KEY>.<plan|delivery>.json`. A replay is rebuilt from the run's state, its hash-chained audit log and the documents it wrote, and plays stage by stage, pausing at each gate. Each replay says what it is: a recorded run of real agents, a dry run, or scripted agent output prepared for a demo. Renamed copies kept by `--start-over` are not offered.
+
+### Share a replay page
+
+```bash
+npx tsx src/cli.ts ui --export console.html --repo ../MyHealthApp
+```
+
+This writes one HTML file with the backlog and every recording embedded, including their documents. It replays offline in any browser and has no Live mode. Anyone with the file can read everything in it, so export only synthetic or approved data.
+
+### Security
+
+The console listens on `127.0.0.1` only and rejects requests with any other `Host` header. Every action (start, approve, kill) needs a token created when the console starts and placed in its page, and cross-site requests are refused. It accepts issue keys only in the `ABC-123` form and runs the CLI as a child process without a shell, never with `--yes`. Tool inputs are reduced to a path, pattern, command or skill name before they reach the page, home folder names are removed from paths, and file contents never reach it.
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `EADDRINUSE` on start | Port 4317 is taken: add `--port 4318` |
+| "This console only answers on localhost." | Open `http://127.0.0.1:4317` or `http://localhost:4317`, not the machine's name or network address |
+| The backlog is empty, or shows only recorded items | No Jira credentials in `.env`: add `JIRA_EMAIL` and `JIRA_API_TOKEN`, or put issues in `.agenticrig/issues/<KEY>.json` |
+| Live is greyed out | The page was opened from a file or an export, which replays only: start it with `agenticrig ui` |
+| "The harness refused to continue" | The plan or run started in the other mode (dry run or live): use **Start over** |
+| A gate decision is refused | On high risk, whoever started the run cannot approve it: approve under another person's name |
+| New stories do not appear under their epic | Press **Refresh**; the backlog is cached for 30 seconds |
+| The page looks out of date after an update | Restart `agenticrig ui` and reload the page |
 
 ## Configuration
 
@@ -243,7 +303,7 @@ In the repository itself: `specs/<KEY>.md`, and `docs/agenticrig/<KEY>/discovery
 src/
   cli.ts, doctor.ts
   ui/             server.ts (web console on loopback: issues, start, approve, kill, live progress), recordings.ts (replay from state and audit log), index.html (the page)
-  orchestrator/   orchestrator.ts (delivery state machine), risk.ts, prompt.ts, state.ts
+  orchestrator/   orchestrator.ts (delivery state machine), risk.ts, prompt.ts, state.ts, mode.ts (dry run or live, fixed per plan and run)
   planning/       planner.ts (plan lane), quality.ts (requirement, epic and INVEST checks), render.ts, publish.ts, types.ts, dryRun.ts
   agents/         runner.ts (Agent SDK session per stage), dryRun.ts (offline runner), outputs.ts (structured outputs)
   guards/         policy.ts (pure guard), hooks.ts (PreToolUse, PostToolUse, PermissionDenied)
@@ -259,7 +319,7 @@ src/
   util/           exec.ts, lock.ts (advisory file locks)
 prompts/          common.md (shared operating principles), one role prompt (the contract) per stage, delivery and planning, and reflection.md
 packs/            core (generic SDLC skills) and hls (bundled vertical pack with its own PackPlugin in packs/hls/src/)
-test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, hardening, orchestrator end to end)
+test/             node:test suites (guards, sensors, audit, risk, Jira client, HIPAA, FHIR, planning, memory, hardening, sandbox, modes, web console, orchestrator end to end)
 ```
 
 ## Validation results on the Jira issue
