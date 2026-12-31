@@ -116,7 +116,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 176 tests, no API key needed
+npm run typecheck && npm test # 177 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -184,7 +184,7 @@ Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` an
 
 `agenticrig ui --repo ../MyHealthApp` serves one page at `http://127.0.0.1:4317`. It shows the harness the way the solution overview does (entry points, orchestration, the lane's stages and agent roles with their gates, guides and sensors, pack plugins, the Agent SDK and the models), and lights it up as a run goes.
 
-- **Pick and run.** The backlog comes from the Jira project (or `.agenticrig/issues/*.json` without credentials). An epic goes to the plan lane (requirements, epic, stories); a story to the delivery lane (intake to release). **Live** starts `agenticrig plan` or `agenticrig run` for real, with an optional dry run (offline agent, nothing written to Jira).
+- **Pick and run.** The backlog comes from the Jira project (or `.agenticrig/issues/*.json` without credentials), shown as each epic with its stories under it (from the Jira parent field), plus a group for items in no epic, with search and a Refresh button; stories a plan publishes appear under their epic when it finishes. An epic goes to the plan lane (requirements, epic, stories); a story to the delivery lane (intake to release). **Live** starts `agenticrig plan` or `agenticrig run` for real, with an optional dry run (offline agent, nothing written to Jira).
 - **One mode per plan or run.** Once a plan or run exists, the console continues it in the mode it started in and locks the Dry run box; **Start over** is the only way to change mode. Dry-run gates carry a banner: you are approving placeholder content.
 - **Gates in the page.** A waiting gate shows its request and evidence; you approve or reject with your name and a comment. The console calls `agenticrig approve`, so separation of duties still applies, then continues the run. It never passes `--yes`.
 - **Replay.** Recorded runs (`.agenticrig/runs/*`, `.agenticrig/plans/*`, and saved recordings in `.agenticrig/recordings/*.json`) play back from their own state and hash-chained audit log, stage by stage, pausing at each gate. Each recording says what it is: a real run, a dry run, or scripted agent output for a demo.

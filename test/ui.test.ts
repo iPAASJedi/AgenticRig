@@ -7,6 +7,7 @@ import { AuditLog } from "../src/evidence/audit.js";
 import { normalizeEvents, listRecordings, toolTarget } from "../src/ui/recordings.js";
 import { exportPage, issueRows, laneFor, startConsole } from "../src/ui/server.js";
 import { HARNESS_ROOT, tempRepo } from "./helpers.js";
+import { JiraClient } from "../src/integrations/jira/client.js";
 
 const lc = () => loadConfig(join(HARNESS_ROOT, "agenticrig.config.yaml"));
 
@@ -32,7 +33,7 @@ function repoWithRun(): string {
   mkdirSync(join(repo, "specs"), { recursive: true });
   writeFileSync(join(repo, "specs", "DEMO-7.md"), "# DEMO-7 spec\n\nGiven a patient, when ... then ...\n");
   mkdirSync(join(repo, ".agenticrig", "issues"), { recursive: true });
-  writeFileSync(join(repo, ".agenticrig", "issues", "DEMO-7.json"), JSON.stringify({ key: "DEMO-7", summary: "Match patients safely", description: "", issueType: "Story", status: "To Do", labels: ["phi"], components: [], url: "" }));
+  writeFileSync(join(repo, ".agenticrig", "issues", "DEMO-7.json"), JSON.stringify({ key: "DEMO-7", summary: "Match patients safely", description: "", issueType: "Story", status: "To Do", labels: ["phi"], components: [], url: "", parent: "DEMO-1" }));
   writeFileSync(join(repo, ".agenticrig", "issues", "DEMO-1.json"), JSON.stringify({ key: "DEMO-1", summary: "Patient intake", description: "", issueType: "Epic", status: "To Do", labels: [], components: [], url: "" }));
   return repo;
 }
@@ -64,6 +65,7 @@ test("UI2: a recorded run becomes a recording with events, stages, gates and doc
   assert.equal(story.lane, "delivery");
   assert.deepEqual(story.recordings, ["DEMO-7:delivery"]);
   assert.equal(rows.find((x) => x.key === "DEMO-1")!.lane, "plan");
+  assert.equal(story.parent, "DEMO-1", "stories keep their epic, so the console can group them");
   assert.equal(laneFor("Epic"), "plan");
 });
 
@@ -127,4 +129,20 @@ test("UI4: the console answers only on localhost, needs its token to act, and ne
   assert.deepEqual(calls[0], ["run", "DEMO-7", "--dry-run", "--repo", repo], "never --yes: gates still pause in a console dry run");
   assert.deepEqual(calls[1], ["approve", "DEMO-7", "spec", "--by", "reviewer@example.com", "--repo", repo]);
   assert.deepEqual(calls[2], ["run", "DEMO-7", "--start-over", "--repo", repo], "a mode change goes through --start-over");
+});
+
+test("UI5: the console's backlog from Jira carries each story's parent epic", async () => {
+  let body = "";
+  const fetchImpl = (async (_u: string, init?: RequestInit) => {
+    body = String(init?.body ?? "");
+    return new Response(JSON.stringify({ issues: [
+      { key: "MYHLTH-1", fields: { summary: "Patient intake", status: { name: "To Do" }, issuetype: { name: "Epic" }, labels: [] } },
+      { key: "MYHLTH-6", fields: { summary: "Former family names", status: { name: "In Progress" }, issuetype: { name: "Story" }, labels: ["patient-safety"], parent: { key: "MYHLTH-1" } } },
+      { key: "MYHLTH-4", fields: { summary: "Health endpoint", status: { name: "To Do" }, issuetype: { name: "Task" }, labels: ["chore"] } },
+    ] }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const jira = new JiraClient({ baseUrl: "https://example.atlassian.net", email: "e", apiToken: "t", fetchImpl });
+  const rows = await issueRows({ repo: tempRepo(), lc: { ...(await lc()), config: { ...(await lc()).config, jira: { ...(await lc()).config.jira, projectKey: "MYHLTH" } } }, jira }, []);
+  assert.match(body, /"parent"/, "asks Jira for the parent field");
+  assert.deepEqual(rows.map((r) => [r.key, r.lane, r.parent ?? null]), [["MYHLTH-1", "plan", null], ["MYHLTH-4", "delivery", null], ["MYHLTH-6", "delivery", "MYHLTH-1"]]);
 });

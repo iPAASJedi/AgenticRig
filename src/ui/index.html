@@ -69,7 +69,15 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
 .tag.medium{background:var(--amber);border-color:var(--amber);color:#1b2a33}
 .tag.low{background:var(--green);border-color:var(--green);color:#fff}
 .tag.rec{border-color:var(--teal2);color:var(--teal2)}
-.child{margin-left:14px}
+.epic{flex:none;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
+.epic>.head{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:stretch}
+.epic .tog{border:0;border-right:1px solid var(--line);background:var(--panel);font-size:18px;min-height:44px}
+.epic .tog[aria-expanded=true]{color:var(--teal2)}
+.epic .item{border:0;border-radius:0}
+.kids{display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px 22px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--panel) 55%,var(--card))}
+.kids .item{border:1px solid var(--line);border-radius:10px}
+.kids .none{font-size:14px;color:var(--mute);margin:2px 0}
+.count{font-size:13px;color:var(--mute)}
 #startBox{margin-top:14px;padding:12px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
 #startBox p{margin:0 0 8px;font-size:15px}
 .primary{width:100%;min-height:46px;border:0;border-radius:10px;background:var(--orange);color:#fff;font-weight:700;font-size:17px}
@@ -87,11 +95,14 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
   <h2>Backlog</h2>
   <label class="f" for="project">Project</label>
   <select id="project"></select>
-  <div class="tabs" role="group" aria-label="Item type">
-    <button id="tEpics" aria-pressed="true">Epics</button>
-    <button id="tStories" aria-pressed="false">Stories</button>
+  <label class="f" for="find">Find an epic or story</label>
+  <input type="text" id="find" placeholder="Key or words, e.g. MYHLTH-6 or consent" autocomplete="off">
+  <div class="tabs" role="group" aria-label="Backlog view">
+    <button id="tExpand">Expand all</button>
+    <button id="tCollapse">Collapse all</button>
+    <button id="tRefresh" hidden>Refresh</button>
   </div>
-  <div id="list" aria-label="Work items"></div>
+  <div id="list" aria-label="Epics and their stories"></div>
   <div id="startBox">
     <p id="startText">Pick an epic to plan, or a story to deliver.</p>
     <div id="liveOpts" hidden>
@@ -337,7 +348,7 @@ const LANES = {
 const PACK_SENSORS = { "pack-patterns": "phi", "content-scan": "phi", "fhir-r4": "fhir" };
 
 const S = {
-  mode: "replay", project: "", issues: [], recordings: {}, summaries: [], filter: "epics", item: null, rec: null,
+  mode: "replay", project: "", issues: [], recordings: {}, summaries: [], open: new Set(), item: null, rec: null,
   i: 0, playing: false, timer: null, speed: 2, untilGate: false, view: {}, sel: null, stageTab: "out", activity: "feed", docSel: {},
   live: { polling: null, since: 0, logFrom: 0, job: null, pending: null, lane: null }, info: null,
 };
@@ -365,6 +376,7 @@ async function load() {
   }
   $("project").innerHTML = `<option>${esc(S.project || "Project")}</option>`;
   const liveOk = !!CONSOLE;
+  $("tRefresh").hidden = !liveOk;
   $("mLive").disabled = !liveOk;
   $("mLive").title = liveOk ? "" : "Live needs the harness: run agenticrig ui --repo ../MyHealthApp, then open http://127.0.0.1:4317";
   if (!liveOk) $("modeNote").textContent = "Replay of recorded runs. For live runs, start agenticrig ui on the Mac.";
@@ -384,36 +396,68 @@ async function recording(id) {
   return r;
 }
 
-// ---------- backlog ----------
-function renderList() {
-  const epics = S.filter === "epics";
-  const rows = S.issues.filter((x) => (epics ? x.lane === "plan" : x.lane === "delivery"));
-  const recTag = (x) => {
-    const ids = x.recordings.map((id) => S.recordings[id]?.source || S.summaries.find((r) => r.id === id)?.source || "recorded");
-    return x.recordings.length ? `<span class="tag rec">${ids.includes("scripted") ? "scripted replay" : ids.includes("dry-run") ? "dry-run replay" : "recorded run"}</span>` : "";
-  };
-  $("list").innerHTML = rows.length ? rows.map((x) => `<button class="item${!epics && x.parent ? " child" : ""}" data-k="${esc(x.key)}" aria-current="${S.item?.key === x.key}">
+// ---------- backlog: epics with their stories ----------
+function recTag(x) {
+  const ids = x.recordings.map((id) => S.recordings[id]?.source || S.summaries.find((r) => r.id === id)?.source || "recorded");
+  return x.recordings.length ? `<span class="tag rec">${ids.includes("scripted") ? "scripted replay" : ids.includes("dry-run") ? "dry-run replay" : "recorded run"}</span>` : "";
+}
+function itemHtml(x) {
+  return `<button class="item" data-k="${esc(x.key)}" aria-current="${S.item?.key === x.key}">
     <b>${esc(x.key)}</b> <span class="tag ${esc(x.tier)}">${esc(x.tier)} risk</span>${recTag(x)}
     <span class="s">${esc(x.summary)}</span>
-    <span class="tag">${esc(x.issueType)}</span>${x.parent ? `<span class="tag">in ${esc(x.parent)}</span>` : ""}${(x.labels || []).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join("")}
-  </button>`).join("") : `<p class="empty">No ${epics ? "epics" : "stories"} in this project.</p>`;
+    <span class="tag">${esc(x.issueType)}</span>${(x.labels || []).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join("")}
+  </button>`;
 }
-$("list").addEventListener("click", (e) => { const b = e.target.closest(".item"); if (b) select(b.dataset.k); });
-$("tEpics").onclick = () => { S.filter = "epics"; $("tEpics").setAttribute("aria-pressed", "true"); $("tStories").setAttribute("aria-pressed", "false"); renderList(); };
-$("tStories").onclick = () => { S.filter = "stories"; $("tStories").setAttribute("aria-pressed", "true"); $("tEpics").setAttribute("aria-pressed", "false"); renderList(); };
+function renderList() {
+  const q = ($("find").value || "").trim().toLowerCase();
+  const hit = (x) => !q || x.key.toLowerCase().includes(q) || (x.summary || "").toLowerCase().includes(q) || (x.labels || []).some((l) => l.toLowerCase().includes(q));
+  const epics = S.issues.filter((x) => x.lane === "plan");
+  const epicKeys = new Set(epics.map((e) => e.key));
+  const kidsOf = (k) => S.issues.filter((x) => x.lane === "delivery" && x.parent === k);
+  const loose = S.issues.filter((x) => x.lane === "delivery" && !epicKeys.has(x.parent));
+  const groups = [...epics.map((e) => ({ epic: e, kids: kidsOf(e.key) })), ...(loose.length ? [{ epic: null, kids: loose }] : [])];
+  const html = groups.map(({ epic, kids }) => {
+    const shownKids = kids.filter((k) => hit(k) || (epic && hit(epic) && q));
+    if (q && !(epic && hit(epic)) && !shownKids.length) return "";
+    const id = epic ? epic.key : "__none";
+    const open = q ? true : S.open.has(id);
+    const head = epic ? itemHtml(epic) : `<div class="item"><b>Not in an epic</b><span class="s">Stories and tasks without a parent epic</span></div>`;
+    return `<div class="epic">
+      <div class="head"><button class="tog" data-g="${esc(id)}" aria-expanded="${open}" aria-label="${open ? "Hide" : "Show"} stories of ${esc(epic ? epic.key : "items without an epic")}">${open ? "▾" : "▸"}</button>${head}</div>
+      ${open ? `<div class="kids"><span class="count">${kids.length} ${kids.length === 1 ? "story" : "stories"}</span>${shownKids.length ? shownKids.map(itemHtml).join("") : `<p class="none">${epic ? "No stories yet. Select the epic and plan it to create them." : "None."}</p>`}</div>` : ""}
+    </div>`;
+  }).join("");
+  $("list").innerHTML = html || `<p class="empty">${q ? "Nothing matches." : "No epics or stories in this project."}</p>`;
+}
+$("list").addEventListener("click", (e) => {
+  const t = e.target.closest(".tog");
+  if (t) { const g = t.dataset.g; S.open.has(g) ? S.open.delete(g) : S.open.add(g); renderList(); return; }
+  const b = e.target.closest("button.item");
+  if (b) select(b.dataset.k);
+});
+$("find").addEventListener("input", () => renderList());
+$("tExpand").onclick = () => { S.open = new Set([...S.issues.filter((x) => x.lane === "plan").map((x) => x.key), "__none"]); renderList(); };
+$("tCollapse").onclick = () => { S.open = new Set(); renderList(); };
+$("tRefresh").onclick = async () => {
+  if (!CONSOLE) return;
+  try { const i = await api("/api/issues?refresh=1"); S.issues = i.issues || S.issues; S.summaries = await api("/api/recordings").catch(() => S.summaries); renderList(); }
+  catch (e) { $("startText").textContent = `Could not refresh the backlog: ${e.message}`; }
+};
+const groupOf = (it) => (it.lane === "plan" ? it.key : S.issues.some((x) => x.key === it.parent && x.lane === "plan") ? it.parent : "__none");
 
 async function select(key) {
   stop(); stopPolling();
   const it = S.issues.find((x) => x.key === key);
   if (!it) return;
   S.item = it;
-  if ((it.lane === "plan") !== (S.filter === "epics")) (it.lane === "plan" ? $("tEpics") : $("tStories")).click();
+  S.open.add(groupOf(it));
   renderList();
   S.rec = null; S.i = 0; S.docSel = {};
   resetView(it.lane, it.tier, it.gates);
   $("log").textContent = "";
   $("itemTitle").textContent = `${it.key}: ${it.summary}`;
-  $("itemMeta").textContent = `${it.issueType} · ${it.tier} risk (${(it.tierReasons || []).join("; ")}) · gates: ${(it.gates || []).join(", ") || "none"}`;
+  const parent = it.parent && S.issues.find((x) => x.key === it.parent);
+  $("itemMeta").textContent = `${it.issueType}${parent ? ` in ${parent.key}: ${parent.summary}` : ""} · ${it.tier} risk (${(it.tierReasons || []).join("; ")}) · gates: ${(it.gates || []).join(", ") || "none"}`;
   if (S.mode === "replay") {
     const id = it.recordings.find((r) => r.endsWith(it.lane === "plan" ? ":plan" : ":delivery")) || it.recordings[0];
     S.rec = id ? await recording(id) : null;
@@ -721,6 +765,9 @@ function startPolling(fresh) {
       $("kill").hidden = !running;
       $("modeNote").textContent = running ? `Running: agenticrig ${lane === "plan" ? "plan" : "run"} ${key}${r.job.dryRun ? " --dry-run" : ""}` : r.recording ? `${key}: ${r.recording.status}${S.live.pending ? `, waiting at gate ${S.live.pending.gate}` : ""}` : `${key}: not started`;
       lockMode(r.recording, running);
+      // A plan that just published its stories: show them under the epic.
+      if (S.live.wasRunning && !running && r.recording?.status === "published") $("tRefresh").click();
+      S.live.wasRunning = !!running;
       if (!running && r.recording && !S.live.startOver) {
         const st = r.recording.status, finished = ["done", "previewed", "published"].includes(st);
         $("start").textContent = finished ? `${key} finished (${st})` : `Continue ${key} (${r.recording.mode === "dry-run" ? "dry run" : "live"})`;
