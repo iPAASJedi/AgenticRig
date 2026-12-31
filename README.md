@@ -56,7 +56,7 @@ Every stage is played by a specialist built from three layers:
 
 Prompts define the job, skills carry the expertise, the harness enforces the rules.
 
-| Lane | Stage | Specialist | Core skills | HLS pack adds (plus `phi-handling` everywhere) |
+| Lane | Stage | Specialist | Core skills | Example Pack: HLS pack adds (plus `phi-handling` everywhere) |
 | --- | --- | --- | --- | --- |
 | Plan | requirements | Senior requirements engineer | `requirements-writing` | `hipaa-technical-safeguards`, `hipaa-deidentification`, `fhir-r4-validation` |
 | Plan | epic | Senior product manager | `product-outcomes` | |
