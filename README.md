@@ -116,7 +116,7 @@ Requires Node.js 18.14+ and git.
 ```bash
 npm install
 cp .env.example .env          # then fill it in (see below)
-npm run typecheck && npm test # 169 tests, no API key needed
+npm run typecheck && npm test # 176 tests, no API key needed
 
 # See the whole rig work offline, with a deliberate drift attempt that the guard blocks:
 npx tsx src/cli.ts run DEMO-1 --dry-run --yes --repo /path/to/any/git/repo
@@ -178,12 +178,14 @@ Run them with `npx tsx src/cli.ts ...` during development, or `npm run build` an
 - **Change propagation:** edit `specs/<KEY>.md` and run again. Every downstream stage is marked stale and re-runs, and gates are asked again.
 - **Rework after approval:** `rework <KEY> --from <stage> --by <name> --reason "..."` sends a run back once its gates are approved (a decision changed, or a later finding shows the spec was wrong). That stage runs again with the reason as feedback; every later stage that passed is marked stale and runs again after it; every gate from that stage on is cleared and needs a new decision. The branch, commits and pull request are kept: the pull request gets the new commits and an updated description. On a re-run, "a file changed" and "tests fail before the code" are reported but not required, because the code already exists and changing nothing can be right; tests green, drift, secrets and the review still decide.
 - `--yes` auto-approves gates and is refused unless `--dry-run` is set.
+- **Dry run or live is fixed when a plan or run starts.** A dry run's outputs are the offline agent's placeholder content, so a live `plan` or `run` refuses to resume one (and a dry run refuses to continue a live one), with a message naming the way out: `--start-over` keeps the old plan or run, renamed to `<KEY>.dry-run-<time>` (or `.live-<time>`), and starts again in the mode you asked for. It keeps the plan's Confluence page references, refuses a plan already published to Jira, and sends a live run with commits to `rework` instead. Dry-run gate requests and approvals say they are on placeholder content, and dry-run decisions are not recorded in Jira or Confluence.
 
 ## Web console
 
 `agenticrig ui --repo ../MyHealthApp` serves one page at `http://127.0.0.1:4317`. It shows the harness the way the solution overview does (entry points, orchestration, the lane's stages and agent roles with their gates, guides and sensors, pack plugins, the Agent SDK and the models), and lights it up as a run goes.
 
 - **Pick and run.** The backlog comes from the Jira project (or `.agenticrig/issues/*.json` without credentials). An epic goes to the plan lane (requirements, epic, stories); a story to the delivery lane (intake to release). **Live** starts `agenticrig plan` or `agenticrig run` for real, with an optional dry run (offline agent, nothing written to Jira).
+- **One mode per plan or run.** Once a plan or run exists, the console continues it in the mode it started in and locks the Dry run box; **Start over** is the only way to change mode. Dry-run gates carry a banner: you are approving placeholder content.
 - **Gates in the page.** A waiting gate shows its request and evidence; you approve or reject with your name and a comment. The console calls `agenticrig approve`, so separation of duties still applies, then continues the run. It never passes `--yes`.
 - **Replay.** Recorded runs (`.agenticrig/runs/*`, `.agenticrig/plans/*`, and saved recordings in `.agenticrig/recordings/*.json`) play back from their own state and hash-chained audit log, stage by stage, pausing at each gate. Each recording says what it is: a real run, a dry run, or scripted agent output for a demo.
 - **Export.** `agenticrig ui --export console.html` writes the page with the backlog and recordings embedded: one file that replays offline and can be shared.

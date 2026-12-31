@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { harnessDir, loadState, runDir } from "../orchestrator/state.js";
 import { loadPlan, planDir, planDocs } from "../planning/state.js";
+import { recordedMode, type RunMode } from "../orchestrator/mode.js";
 
 /**
  * Recordings for the web console's replay: what a plan or a delivery run did, rebuilt from the
@@ -49,6 +50,8 @@ export interface Recording {
   lane: Lane;
   /** recorded: a real run of real agents. dry-run: the harness's offline agent. scripted: agent output written for a demo. */
   source: "recorded" | "dry-run" | "scripted";
+  /** The mode the plan or run started in; the console continues in it. */
+  mode?: RunMode;
   note?: string;
   title?: string;
   tier: string;
@@ -182,9 +185,9 @@ export function deliveryRecording(repo: string, key: string): Recording | null {
   const adrs = existsSync(adrDir) ? readdirSync(adrDir).filter((f) => f.endsWith(".md")).sort().map((f) => `docs/adr/${f}`) : [];
   const reportRel = `.agenticrig/runs/${key}/delivery-report.md`;
   const traceRel = `.agenticrig/runs/${key}/traceability.csv`;
-  const dryRun = readLines(join(dir, "audit.jsonl")).slice(0, 1).some((l) => /"dryRun":true/.test(l));
+  const mode = recordedMode(s, join(dir, "audit.jsonl"));
   return {
-    id: `${key}:delivery`, key, lane: "delivery", source: dryRun ? "dry-run" : "recorded",
+    id: `${key}:delivery`, key, lane: "delivery", source: mode === "dry-run" ? "dry-run" : "recorded", mode,
     tier: s.tier, tierReasons: s.tierReasons, requestedBy: s.requestedBy, startedAt: s.startedAt, updatedAt: s.updatedAt, status: s.status, costUsd: s.costUsd,
     stages: stages(s.stages, repo), gates: (s.gates ?? {}) as Recording["gates"],
     docs: {
@@ -212,7 +215,7 @@ export function planRecording(repo: string, key: string): Recording | null {
   const doc = (rel: string) => readDoc(repo, rel);
   const one = (rel: string) => { const t = doc(rel); return t === undefined ? {} : { [rel]: t }; };
   return {
-    id: `${key}:plan`, key, lane: "plan", source: scripted ? "scripted" : p.planId && lines.some((l) => /"dryRun":true/.test(l)) ? "dry-run" : "recorded",
+    id: `${key}:plan`, key, lane: "plan", source: scripted ? "scripted" : recordedMode(p, join(dir, "audit.jsonl")) === "dry-run" ? "dry-run" : "recorded", mode: recordedMode(p, join(dir, "audit.jsonl")),
     title: p.outputs.epic?.title, tier: p.tier, tierReasons: p.tierReasons, requestedBy: p.requestedBy, startedAt: p.startedAt, updatedAt: p.updatedAt, status: p.status, costUsd: p.costUsd,
     stages: stages(p.stages, repo), gates: (p.gates ?? {}) as Recording["gates"],
     docs: { requirements: one(d.requirements), epic: one(d.epic), stories: { ...one(d.stories), ...one(`.agenticrig/plans/${key}/requirements-trace.csv`) } },
@@ -254,6 +257,6 @@ export function listRecordings(repo: string): Recording[] {
 }
 
 /** Summary row for the picker (no events or documents). */
-export const recordingSummary = (r: Recording) => ({ id: r.id, key: r.key, lane: r.lane, source: r.source, note: r.note, status: r.status, tier: r.tier, startedAt: r.startedAt, events: r.events.length });
+export const recordingSummary = (r: Recording) => ({ id: r.id, key: r.key, lane: r.lane, source: r.source, mode: r.mode, note: r.note, status: r.status, tier: r.tier, startedAt: r.startedAt, events: r.events.length });
 
 export const recordingFileName = (r: Recording) => `${basename(r.key)}.${r.lane}.json`;

@@ -86,13 +86,13 @@ export function exportPage(data: { project?: string; issues: IssueRow[]; recordi
 }
 
 /** The pending gate request for a plan or run, if any (summary and evidence only). */
-function pendingGate(repo: string, key: string, lane: Lane): { gate: string; summary?: string; evidence?: string[]; tier?: string } | undefined {
+function pendingGate(repo: string, key: string, lane: Lane): { gate: string; summary?: string; evidence?: string[]; tier?: string; dryRun?: boolean } | undefined {
   const dir = join(lane === "plan" ? planDir(repo, key) : runDir(repo, key), "gates");
   if (!existsSync(dir)) return undefined;
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
     try {
       const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
-      if (d.status === "pending" && d.request) return { gate: basename(f, ".json"), summary: String(d.request.summary ?? "").slice(0, 3000), evidence: (d.request.evidence ?? []).slice(0, 20), tier: d.request.tier };
+      if (d.status === "pending" && d.request) return { gate: basename(f, ".json"), summary: String(d.request.summary ?? "").slice(0, 3000), evidence: (d.request.evidence ?? []).slice(0, 20), tier: d.request.tier, dryRun: d.request.dryRun === true };
     } catch { /* ignore */ }
   }
   return undefined;
@@ -199,7 +199,7 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
       }
       if (req.method === "POST" && path === "/api/start") {
         const b = await readBody(req);
-        const key = b.key, lane: Lane = b.lane === "plan" ? "plan" : "delivery", dryRun = b.dryRun === true;
+        const key = b.key, lane: Lane = b.lane === "plan" ? "plan" : "delivery", dryRun = b.dryRun === true, startOver = b.startOver === true;
         if (!isIssueKey(key)) return send(res, 400, { error: "Give an issue key like MYHLTH-10." });
         const running = jobs.get(key);
         if (running && running.exitCode === undefined) return send(res, 409, { error: `${key} is already running.` });
@@ -213,7 +213,8 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
             writeFileSync(join(dir, `${key}.json`), JSON.stringify(item, null, 2));
           } catch (e) { log(`  console: could not read ${key} from Jira for the dry run (${e instanceof Error ? e.message : e})`); }
         }
-        const args = [lane === "plan" ? "plan" : "run", key, ...(dryRun ? ["--dry-run"] : [])];
+        // The CLI refuses a mode change on an existing plan or run unless --start-over is given.
+        const args = [lane === "plan" ? "plan" : "run", key, ...(dryRun ? ["--dry-run"] : []), ...(startOver ? ["--start-over"] : [])];
         const job: Job = { key, lane, lines: [], startedAt: new Date().toISOString(), exitCode: undefined, dryRun, child: undefined as unknown as ChildProcess };
         job.child = runCli(args, (l) => { job.lines.push(l); if (job.lines.length > 5000) job.lines.splice(0, 1000); });
         job.child.on("close", (code) => { job.exitCode = code; log(`  console: ${args.join(" ")} finished (${code})`); });

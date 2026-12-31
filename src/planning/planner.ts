@@ -15,6 +15,7 @@ import { describeHits, describeSignals, fence, screenInputs } from "../guards/un
 import { modelAccessError } from "../agents/modelErrors.js";
 import { ruleTier } from "../orchestrator/risk.js";
 import { ensureHarnessDir, killed } from "../orchestrator/state.js";
+import { DRY_RUN_GATE_NOTE, archiveDir, modeMismatch, modeOf, recordedMode } from "../orchestrator/mode.js";
 import { Budget } from "../budget/budget.js";
 import { SECRET_SENSOR, formatHits, scanText } from "../sensors/patterns.js";
 import type { SensorResult } from "../sensors/runner.js";
@@ -45,6 +46,10 @@ export interface PlannerDeps {
   confluence?: ConfluenceClient;
   /** Re-pin the plan's memory snapshot (--refresh-memory); otherwise a resumed plan keeps the one it started with. */
   refreshMemory?: string;
+  /** --start-over: keep the existing plan as evidence (renamed) and plan again from the epic, in this run's mode. */
+  startOver?: boolean;
+  /** How to repeat --repo in messages, e.g. " --repo ../MyHealthApp". */
+  repoFlag?: string;
 }
 
 const DESCRIPTIONS: Record<PlanStageId, string> = {
@@ -324,19 +329,38 @@ export class Planner {
     const repo = this.d.repo;
     ensureHarnessDir(repo);
     const dir = planDir(repo, epicKey);
+    const mode = modeOf(this.d.dryRun);
+    // Mode is fixed at plan start. Check before anything is written to this plan's evidence.
+    const existing = loadPlan(repo, epicKey);
+    let carried: PlanState["confluence"];
+    if (existing) {
+      const had = recordedMode(existing, join(dir, "audit.jsonl"));
+      if (this.d.startOver) {
+        if (existing.published.epicUpdatedAt || Object.keys(existing.published.stories).length) {
+          throw new Error(`${epicKey}'s plan is already published to Jira (${Object.values(existing.published.stories).join(", ") || "epic updated"}). Starting over would write it again; change the stories in Jira, or plan a new epic.`);
+        }
+        carried = existing.confluence; // keep updating the same Confluence pages rather than adding new ones
+        const kept = archiveDir(dir, had);
+        this.d.log(`Started over: the previous plan (${had ?? "mode unknown"}) is kept at ${kept}`);
+      } else {
+        const mismatch = modeMismatch("plan", epicKey, had, mode, this.d.repoFlag);
+        if (mismatch) throw mismatch;
+      }
+    }
     mkdirSync(dir, { recursive: true });
     this.audit = new AuditLog(join(dir, "audit.jsonl"));
     const item = await this.epic(epicKey);
     let s = loadPlan(repo, epicKey);
+    if (s && !s.mode) s.mode = mode; // older plans: record the (matching) mode from now on
     if (!s) {
       const { tier, reasons } = ruleTier(item, this.cfg.risk);
       const now = new Date().toISOString();
       s = {
-        planId: `${epicKey}-plan-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}`, epicKey, requestedBy: currentUser(repo), status: "running",
+        planId: `${epicKey}-plan-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}`, epicKey, requestedBy: currentUser(repo), mode, status: "running",
         tier, tierReasons: reasons, brief: this.d.brief, stages: {}, gates: {}, outputs: {}, costUsd: 0,
-        published: { stories: {}, links: [] }, startedAt: now, updatedAt: now,
+        published: { stories: {}, links: [] }, ...(carried ? { confluence: carried } : {}), startedAt: now, updatedAt: now,
       };
-      this.audit.write({ type: "plan.start", runId: s.planId, epic: epicKey, tier, tierReasons: reasons, dryRun: this.d.dryRun, brief: this.d.brief });
+      this.audit.write({ type: "plan.start", runId: s.planId, epic: epicKey, tier, tierReasons: reasons, dryRun: this.d.dryRun, mode, brief: this.d.brief, ...(this.d.startOver ? { startedOver: true } : {}) });
     } else if (this.d.brief && this.d.brief !== s.brief) {
       // A new brief changes the inputs: everything is re-planned (and re-approved).
       s.brief = this.d.brief;
@@ -516,8 +540,10 @@ export class Planner {
   private async checkGate(stage: PlanStageId, s: PlanState, item: WorkItem): Promise<boolean> {
     const gate = GATE_AFTER[stage];
     if (!this.gateApplies(gate, s) || s.gates[gate]?.status === "approved") return true;
-    const { summary, evidence } = this.gateSummary(gate, s, item);
-    const decision = await this.d.gate.request({ issueKey: s.epicKey, gate, tier: s.tier, summary, evidence: [...evidence, `.agenticrig/plans/${s.epicKey}/audit.jsonl`] });
+    const g = this.gateSummary(gate, s, item);
+    const summary = this.d.dryRun ? `${DRY_RUN_GATE_NOTE}\n${g.summary}` : g.summary;
+    const evidence = g.evidence;
+    const decision = await this.d.gate.request({ issueKey: s.epicKey, gate, tier: s.tier, summary, evidence: [...evidence, `.agenticrig/plans/${s.epicKey}/audit.jsonl`], ...(this.d.dryRun ? { dryRun: true } : {}) });
     this.audit.write({ type: "gate", runId: s.planId, gate, status: decision.status, by: decision.by, comment: decision.comment });
     if (decision.status === "approved") {
       if (s.tier === "high" && decision.by && decision.by === s.requestedBy && decision.by !== "auto-approve (dry run)") {
@@ -553,7 +579,7 @@ export class Planner {
     }
     s.gates[gate] = { status: "pending" };
     s.status = "waiting-gate";
-    s.reason = `Waiting for gate "${gate}". Review ${evidence.join(", ")}, then: agenticrig approve ${s.epicKey} ${gate} --by <name>`;
+    s.reason = `${this.d.dryRun ? "Dry run (placeholder content): " : ""}Waiting for gate "${gate}". Review ${evidence.join(", ")}, then: agenticrig approve ${s.epicKey} ${gate} --by <name>`;
     this.d.log(`  ${s.reason}`);
     return false;
   }

@@ -27,6 +27,7 @@ import { Budget, type BudgetLevel } from "../budget/budget.js";
 import { currentUser, git } from "../util/exec.js";
 import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
+import { DRY_RUN_GATE_NOTE, archiveDir, modeMismatch, modeOf, recordedMode } from "./mode.js";
 import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
 import { loadPlan } from "../planning/state.js";
 import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident, type MemoryFacts } from "../reporting/delivery.js";
@@ -51,6 +52,10 @@ export interface OrchestratorDeps {
   confluence?: ConfluenceClient;
   /** Re-pin the run's memory snapshot (agenticrig run --refresh-memory); otherwise a resumed run keeps the one it started with. */
   refreshMemory?: string;
+  /** --start-over: keep the existing run as evidence (renamed) and start again, in this run's mode. */
+  startOver?: boolean;
+  /** How to repeat --repo in messages, e.g. " --repo ../MyHealthApp". */
+  repoFlag?: string;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -241,7 +246,7 @@ export class Orchestrator {
     const now = new Date().toISOString();
     return {
       runId: `${item.key}-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}`,
-      issueKey: item.key, requestedBy: currentUser(this.d.repo), status: "running", tier, tierReasons: reasons,
+      issueKey: item.key, requestedBy: currentUser(this.d.repo), mode: modeOf(this.d.dryRun), status: "running", tier, tierReasons: reasons,
       baseRef: git(["rev-parse", "HEAD"], this.d.repo),
       branch: `${this.cfg.github.branchPrefix}${item.key}-${slug(item.summary)}`,
       stages: {}, gates: {}, filePlan: [], criteria: [], questions: [], costUsd: 0, startedAt: now, updatedAt: now,
@@ -330,9 +335,27 @@ export class Orchestrator {
     const repo = this.d.repo;
     ensureHarnessDir(repo);
     const dir = runDir(repo, issueKey);
+    const mode = modeOf(this.d.dryRun);
+    // Mode is fixed at run start. Check before anything is written to this run's evidence.
+    const existing = loadState(repo, issueKey);
+    if (existing) {
+      const had = recordedMode(existing, join(dir, "audit.jsonl"));
+      if (this.d.startOver) {
+        if (had !== "dry-run" && (existing.commit || existing.pullRequestUrl)) {
+          throw new Error(`${issueKey}'s run already has ${existing.pullRequestUrl ? `a pull request (${existing.pullRequestUrl})` : `commit ${existing.commit!.slice(0, 12)} on ${existing.branch}`}. Use agenticrig rework ${issueKey} --from <stage> to send it back instead of starting over.`);
+        }
+        const kept = archiveDir(dir, had);
+        this.d.log(`Started over: the previous run (${had ?? "mode unknown"}) is kept at ${kept}`);
+        if (had === "dry-run") this.d.log("  The dry run's offline agent may have left placeholder files in the working tree: check git status before the live run commits.");
+      } else {
+        const mismatch = modeMismatch("run", issueKey, had, mode, this.d.repoFlag);
+        if (mismatch) throw mismatch;
+      }
+    }
     this.audit = new AuditLog(join(dir, "audit.jsonl"));
     const item = await this.workItem(issueKey);
     let s = loadState(repo, issueKey);
+    if (s && !s.mode) s.mode = mode; // older runs: record the (matching) mode from now on
     const fresh = !s;
     if (!s) s = this.newState(item);
     this.budget = new Budget(this.cfg.budgets.runUsd, this.cfg.budgets.consumptionTiers);
@@ -342,7 +365,7 @@ export class Orchestrator {
     if (s.status !== "done" && !(await this.screen(s, item))) return this.finish(s);
 
     if (fresh) {
-      this.audit.write({ type: "run.start", runId: s.runId, issue: item.key, tier: s.tier, tierReasons: s.tierReasons, dryRun: this.d.dryRun });
+      this.audit.write({ type: "run.start", runId: s.runId, issue: item.key, tier: s.tier, tierReasons: s.tierReasons, dryRun: this.d.dryRun, mode, ...(this.d.startOver ? { startedOver: true } : {}) });
       if (!this.d.dryRun) GitHubRepo.prepareBranch(repo, s.branch);
       await this.comment(issueKey, `Run ${s.runId} started on branch ${s.branch}. Risk tier from rules: ${s.tier}.`);
       await this.transition(issueKey, this.cfg.jira.transitions.start);
@@ -852,13 +875,14 @@ export class Orchestrator {
     if (s.gates[gate]?.status === "approved") return true;
     const a = artifactPaths(s.issueKey);
     const summary = [
+      this.d.dryRun ? DRY_RUN_GATE_NOTE : "",
       `${item.key}: ${item.summary}`,
       `Stage "${st.id}" passed all sensors. ${s.stages[st.id]?.summary ?? ""}`,
       s.questions.length ? `Open questions:\n${s.questions.map((q) => `  - ${q}`).join("\n")}` : "No open questions.",
       s.criteria.length ? `Acceptance criteria: ${s.criteria.map((c) => c.id).join(", ")}` : "",
     ].filter(Boolean).join("\n");
     const evidence = [gate === "spec" ? a.spec : gate === "design" ? a.design : gate === "release" ? a.releaseNotes : "traceability.csv", `.agenticrig/runs/${s.issueKey}/audit.jsonl`];
-    const decision = await this.d.gate.request({ issueKey: s.issueKey, gate, tier: s.tier, summary, evidence });
+    const decision = await this.d.gate.request({ issueKey: s.issueKey, gate, tier: s.tier, summary, evidence, ...(this.d.dryRun ? { dryRun: true } : {}) });
     this.audit.write({ type: "gate", runId: s.runId, gate, status: decision.status, by: decision.by, comment: decision.comment });
 
     if (decision.status === "approved") {
@@ -892,7 +916,7 @@ export class Orchestrator {
     }
     s.gates[gate] = { status: "pending" };
     s.status = "waiting-gate";
-    s.reason = `Waiting for gate "${gate}". Approve with: agenticrig approve ${s.issueKey} ${gate} --by <name>`;
+    s.reason = `${this.d.dryRun ? "Dry run (placeholder content): " : ""}Waiting for gate "${gate}". Approve with: agenticrig approve ${s.issueKey} ${gate} --by <name>`;
     this.d.log(`  ${s.reason}`);
     await this.comment(s.issueKey, `Waiting for human approval at gate "${gate}" (risk ${s.tier}).\n${summary}`);
     return false;

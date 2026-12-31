@@ -76,6 +76,11 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
 .primary:disabled{opacity:.5;cursor:not-allowed}
 .check{display:flex;gap:8px;align-items:center;font-size:15px;margin:8px 0}
 .check input{width:20px;height:20px}
+.lock{font-size:14px;color:var(--mute);margin:0 0 8px}
+.lock b{color:var(--ink)}
+#overBox{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.secondary{flex:1;min-height:44px;border:1px solid var(--line);background:var(--panel);border-radius:10px;font-size:15px}
+#gateDry{margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--amber);color:#1b2a33;font-weight:700;font-size:15px}
 </style>
 <main>
 <aside id="side">
@@ -90,9 +95,14 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
   <div id="startBox">
     <p id="startText">Pick an epic to plan, or a story to deliver.</p>
     <div id="liveOpts" hidden>
-      <label class="check"><input type="checkbox" id="dryRun" checked> Dry run: offline agent, nothing written to Jira</label>
+      <label class="check"><input type="checkbox" id="dryRun"> Dry run: offline agent, placeholder content, nothing written to Jira</label>
+      <p id="modeLock" class="lock" hidden></p>
     </div>
     <button class="primary" id="start" disabled>Play</button>
+    <div id="overBox" hidden>
+      <button class="secondary" id="overBtn">Start over…</button>
+      <button class="secondary" id="overCancel" hidden>Cancel start over</button>
+    </div>
 <div class="controls" id="controls">
   <button id="play">Play</button>
   <button id="step">Step</button>
@@ -273,6 +283,7 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
 <div id="gateCard" hidden>
   <button id="gHide" aria-label="Hide the gate card">Hide</button>
   <h3 id="gateTitle">Gate</h3>
+  <p id="gateDry" hidden></p>
   <p id="gateWhy"></p>
   <div id="gateSummary" hidden></div>
   <div id="gateLive" hidden>
@@ -413,6 +424,8 @@ async function select(key) {
     $("startText").textContent = S.rec ? `${S.rec.events.length} recorded events. Gates pause the replay until you approve.` : (CONSOLE ? "No recording yet. Switch to Live to run it." : "No recording for this item. Run it live with agenticrig ui.");
   } else {
     honest();
+    S.live.startOver = false;
+    $("dryRun").checked = !S.info?.model; $("dryRun").disabled = false; $("modeLock").hidden = true; $("overBox").hidden = true;
     $("start").disabled = false;
     $("start").textContent = it.lane === "plan" ? `Plan ${it.key}: requirements, epic, stories` : `Run ${it.key}: spec to release`;
     $("startText").textContent = it.lane === "plan" ? "Runs agenticrig plan. Agents only read; the harness writes Jira after the backlog gate." : "Runs agenticrig run. Agents work on a branch; the harness commits and opens the pull request.";
@@ -612,6 +625,10 @@ function renderGate() {
   card.hidden = false;
   const who = S.rec?.requestedBy || S.live.job?.requestedBy || "";
   $("gateTitle").textContent = `Gate: ${g}`;
+  const dryGate = S.mode === "live" ? (S.live.pending?.dryRun || S.rec?.mode === "dry-run") : S.rec?.source === "dry-run";
+  const scripted = S.mode === "replay" && S.rec?.source === "scripted";
+  $("gateDry").hidden = !dryGate && !scripted;
+  $("gateDry").textContent = dryGate ? "Dry run: you are approving placeholder content from the offline agent, not real agent output. A live run will not build on it." : scripted ? "Scripted demo: the agents' answers were written for this demo. The checks and this gate are the harness's own." : "";
   const sep = V.tier === "high" ? ` High risk: ${who ? `${who} started this run and` : "whoever started this run"} cannot approve it.` : "";
   $("gateWhy").textContent = `${{ spec: "A person checks the spec and its acceptance criteria before any design or code.", design: "A person checks the design, its file plan and ADRs before tests and code are written.", merge: "A person approves the merge.", release: "A person approves the release.", requirements: "A person checks the requirements before the epic is rewritten.", epic: "A person checks the enhanced epic before it is split into stories.", backlog: "Nothing reaches Jira until a person approves the backlog." }[g] || "A person decides."}${sep}`;
   if (S.mode === "live") {
@@ -703,11 +720,13 @@ function startPolling(fresh) {
       $("start").disabled = !!running;
       $("kill").hidden = !running;
       $("modeNote").textContent = running ? `Running: agenticrig ${lane === "plan" ? "plan" : "run"} ${key}${r.job.dryRun ? " --dry-run" : ""}` : r.recording ? `${key}: ${r.recording.status}${S.live.pending ? `, waiting at gate ${S.live.pending.gate}` : ""}` : `${key}: not started`;
-      if (!running && r.recording) {
+      lockMode(r.recording, running);
+      if (!running && r.recording && !S.live.startOver) {
         const st = r.recording.status, finished = ["done", "previewed", "published"].includes(st);
-        $("start").textContent = finished ? `${key} finished (${st})` : `Continue ${key}`;
+        $("start").textContent = finished ? `${key} finished (${st})` : `Continue ${key} (${r.recording.mode === "dry-run" ? "dry run" : "live"})`;
         $("start").disabled = finished;
       }
+      if (r.job && !running && r.job.exitCode === 3) $("startText").textContent = "The harness refused to continue: see the console. Use Start over to change mode.";
       render();
       S.live.polling = setTimeout(poll, running ? 1000 : 3000);
     } catch (e) { $("modeNote").textContent = `Console: ${e.message}`; S.live.polling = setTimeout(poll, 4000); }
@@ -718,7 +737,11 @@ async function startLive() {
   if (!S.item) return;
   $("start").disabled = true;
   try {
-    const r = await api("/api/start", { key: S.item.key, lane: S.item.lane, dryRun: $("dryRun").checked });
+    // An existing plan or run continues in the mode it started in; only Start over may change it.
+    const existing = S.rec && S.rec.mode && !S.live.startOver;
+    const dryRun = existing ? S.rec.mode === "dry-run" : $("dryRun").checked;
+    const r = await api("/api/start", { key: S.item.key, lane: S.item.lane, dryRun, startOver: !!S.live.startOver });
+    S.live.startOver = false;
     if (r.error) throw new Error(r.error);
     $("log").textContent += `$ ${r.args.join(" ")}\n`;
     $("aLog").click();
@@ -740,6 +763,32 @@ async function decideLive(reject) {
   } catch (e) { $("gateMsg").textContent = e.message; }
 }
 $("kill").onclick = async () => { if (!S.item) return; const r = await api("/api/kill", { key: S.item.key }).catch((e) => ({ output: e.message })); $("log").textContent += (r.output || "") + "\n"; };
+
+function lockMode(rec, running) {
+  const exists = !!(rec && rec.mode);
+  const box = $("dryRun");
+  if (S.live.startOver) {
+    box.disabled = false;
+    $("modeLock").hidden = false;
+    $("modeLock").innerHTML = "Starting over: the current one is kept, renamed, as evidence. Choose the mode for the new start.";
+    $("start").textContent = `Start over ${S.item.key}: ${box.checked ? "dry run" : "live"}`;
+    $("start").disabled = false;
+  } else if (exists) {
+    box.checked = rec.mode === "dry-run";
+    box.disabled = true;
+    $("modeLock").hidden = false;
+    $("modeLock").innerHTML = `This ${S.item.lane === "plan" ? "plan" : "run"} started as <b>${rec.mode === "dry-run" ? "a dry run" : "a live run"}</b>, so it continues that way. To change mode, start over.`;
+  } else {
+    box.disabled = false;
+    $("modeLock").hidden = true;
+  }
+  $("overBox").hidden = !exists || !!running || ["published"].includes(rec?.status);
+  $("overBtn").hidden = !!S.live.startOver;
+  $("overCancel").hidden = !S.live.startOver;
+}
+$("overBtn").onclick = () => { S.live.startOver = true; $("dryRun").checked = !S.info?.model; lockMode(S.rec, false); };
+$("overCancel").onclick = () => { S.live.startOver = false; lockMode(S.rec, false); if (S.rec) $("start").textContent = `Continue ${S.item.key} (${S.rec.mode === "dry-run" ? "dry run" : "live"})`; };
+$("dryRun").onchange = () => { if (S.live.startOver) lockMode(S.rec, false); };
 
 function setMode(m) {
   if (m === "live" && !CONSOLE) return;

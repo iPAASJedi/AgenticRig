@@ -10,6 +10,8 @@ export interface GateRequest {
   /** What the approver needs to decide, without opening the code. */
   summary: string;
   evidence: string[];
+  /** Set for dry runs: the approver is looking at placeholder content from the offline agent. */
+  dryRun?: boolean;
 }
 
 export interface GateDecision {

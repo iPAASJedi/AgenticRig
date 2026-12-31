@@ -26,6 +26,7 @@ import { promoteLesson, reflect } from "./memory/reflect.js";
 import type { Config } from "./config/schema.js";
 import type { SdkRunnerOptions } from "./agents/runner.js";
 import { resetSandbox } from "./guards/sandbox.js";
+import { ModeMismatchError, recordedMode } from "./orchestrator/mode.js";
 import { exportPage, issueRows, startConsole } from "./ui/server.js";
 import { listRecordings } from "./ui/recordings.js";
 
@@ -36,11 +37,12 @@ import { memoryAudit, memoryDir, memoryIsOff, memoryOffFile, MemoryStore } from 
 const HELP = `AgenticRig: agents bring the power. The rig decides where it goes.
 
 Usage:
-  agenticrig plan <EPIC-KEY> [--brief <file>] [--repo <path>] [--interactive] [--dry-run [--yes]]
+  agenticrig plan <EPIC-KEY> [--brief <file>] [--repo <path>] [--interactive] [--dry-run [--yes]] [--start-over]
                                    requirements -> enhanced epic -> user stories -> Jira, with gates
   agenticrig publish <ISSUE-KEY> [--repo <path>]   bring the run's Confluence pages up to date (story, discovery, design, ADRs, delivery report)
   agenticrig report <ISSUE-KEY> [--repo <path>]    write the delivery report (DORA metrics, time, cost) now; also published at release approval
-  agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]] [--refresh-memory --reason "..."]
+  agenticrig run <ISSUE-KEY> [--repo <path>] [--config <file>] [--interactive] [--dry-run [--yes]] [--start-over] [--refresh-memory --reason "..."]
+                                   a plan or run keeps the mode it started in (dry run or live); --start-over keeps the old one, renamed, and starts again
   agenticrig approve <ISSUE-KEY> <gate> --by <name> [--reject --comment "..."] [--repo <path>]
   agenticrig rework <ISSUE-KEY> --from <stage> --by <name> --reason "..." [--repo <path>]
                                    send a run back to a stage after its gates were approved; later stages run again
@@ -95,7 +97,7 @@ async function main(): Promise<number> {
       reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
-      memory: { type: "boolean" }, stage: { type: "string" }, port: { type: "string" }, export: { type: "string" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
+      memory: { type: "boolean" }, stage: { type: "string" }, port: { type: "string" }, export: { type: "string" }, "start-over": { type: "boolean" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
     },
   });
   const [cmd, key, gateArg] = positionals;
@@ -197,8 +199,11 @@ async function main(): Promise<number> {
       console.error(`Separation of duties: ${values.by} started this high-risk run and cannot approve its gates.`);
       return 3;
     }
-    FileGate.decide(isPlan ? planDir(repo, key) : runDir(repo, key), gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
-    if (!isPlan && s) {
+    const evidenceDir = isPlan ? planDir(repo, key) : runDir(repo, key);
+    const dry = recordedMode(s, join(evidenceDir, "audit.jsonl")) === "dry-run";
+    FileGate.decide(evidenceDir, gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
+    if (dry) console.log(`Note: ${key} is a dry run. This decision is on the offline agent's placeholder content, not real output; it is not recorded in Jira or Confluence, and a live run will not build on it.`);
+    if (!isPlan && s && !dry) {
       // Show the decision in Jira and Confluence now, not only when the run is next started.
       try {
         const lc = await loadConfig(configPath);
@@ -262,8 +267,9 @@ async function main(): Promise<number> {
     const gate: GateService = values.yes ? new AutoApproveGate() : values.interactive ? new InteractiveGate(currentUser(repo)) : new FileGate(planDir(repo, key));
     const confluence = !dryRun && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
     if (values["refresh-memory"] && !values.reason?.trim()) { console.error('--refresh-memory needs --reason "why": the new snapshot is recorded with it.'); return 2; }
-    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(runnerOptions(lc.config)), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined });
-    const p = await planner.plan(key);
+    const planner = new Planner(lc, { runner: dryRun ? new DryRunPlanRunner() : new SdkAgentRunner(runnerOptions(lc.config)), gate, jira, confluence, repo, dryRun, brief: values.brief, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined, startOver: !!values["start-over"], repoFlag: values.repo ? ` --repo ${values.repo}` : "" });
+    let p;
+    try { p = await planner.plan(key); } catch (e) { if (e instanceof ModeMismatchError) { console.error(e.message); return 3; } throw e; }
     console.log(`\nResult: ${p.status}${p.reason && p.status !== "previewed" ? ` (${p.reason})` : ""}. Evidence: ${planDir(repo, key)}`);
     return ["published", "previewed", "waiting-gate"].includes(p.status) ? 0 : 1;
   }
@@ -282,10 +288,11 @@ async function main(): Promise<number> {
     const orch = new Orchestrator(lc, {
       runner: dryRun ? new DryRunRunner(key) : new SdkAgentRunner(runnerOptions(lc.config)),
       gate, jira, github, repo, dryRun, log: (m) => console.log(m), refreshMemory: values["refresh-memory"] ? values.reason!.trim() : undefined,
+      startOver: !!values["start-over"], repoFlag: values.repo ? ` --repo ${values.repo}` : "",
       confluence: !dryRun && cfg.confluence?.enabled ? ConfluenceClient.fromEnv(cfg.confluence.baseUrl ?? cfg.jira.baseUrl) : undefined,
     });
-    const s = await orch.run(key);
-    await resetSandbox();
+    let s;
+    try { s = await orch.run(key); } catch (e) { if (e instanceof ModeMismatchError) { console.error(e.message); return 3; } throw e; } finally { await resetSandbox(); }
     console.log(`\nResult: ${s.status}${s.reason ? ` (${s.reason})` : ""}. Evidence: ${runDir(repo, key)}`);
     return s.status === "done" || s.status === "waiting-gate" ? 0 : 1;
   }

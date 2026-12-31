@@ -1,3 +1,4 @@
+import type { RunMode } from "./mode.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PageRef } from "../integrations/confluence/client.js";
@@ -37,6 +38,8 @@ export interface RunState {
   issueKey: string;
   /** Who started the run; may not approve its own high-risk gates. */
   requestedBy: string;
+  /** Fixed at run start: a live run never resumes dry-run output, nor the other way round (start over instead). */
+  mode?: RunMode;
   status: RunStatus;
   reason?: string;
   tier: RiskTier;

@@ -52,6 +52,7 @@ test("UI2: a recorded run becomes a recording with events, stages, gates and doc
   const [r] = listRecordings(repo);
   assert.equal(r.id, "DEMO-7:delivery");
   assert.equal(r.source, "recorded");
+  assert.equal(r.mode, "live", "mode from the run's first start record");
   assert.deepEqual(r.events.map((e) => e.k), ["start", "attempt", "tool", "deny", "sensors", "gate"]);
   assert.equal(r.events[2].target, "specs/DEMO-7.md", "paths are repo-relative");
   assert.ok(!r.events[3].reason!.includes(repo), "denial reasons carry no absolute repo path");
@@ -112,6 +113,9 @@ test("UI4: the console answers only on localhost, needs its token to act, and ne
     const approve = await fetch(base + "/api/approve", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", gate: "spec", by: "reviewer@example.com" }) });
     assert.equal(approve.status, 200);
     await new Promise((r) => setTimeout(r, 300));
+    const over = await fetch(base + "/api/start", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", lane: "delivery", dryRun: false, startOver: true }) });
+    assert.equal(over.status, 202);
+    await new Promise((r) => setTimeout(r, 300));
     const live = await (await fetch(`${base}/api/live/DEMO-7?lane=delivery&since=2`)).json();
     assert.equal(live.recording.events[0].seq, 3, "only events after `since`");
     assert.ok(live.job.lines.includes("Result: waiting-gate"));
@@ -122,4 +126,5 @@ test("UI4: the console answers only on localhost, needs its token to act, and ne
   }
   assert.deepEqual(calls[0], ["run", "DEMO-7", "--dry-run", "--repo", repo], "never --yes: gates still pause in a console dry run");
   assert.deepEqual(calls[1], ["approve", "DEMO-7", "spec", "--by", "reviewer@example.com", "--repo", repo]);
+  assert.deepEqual(calls[2], ["run", "DEMO-7", "--start-over", "--repo", repo], "a mode change goes through --start-over");
 });

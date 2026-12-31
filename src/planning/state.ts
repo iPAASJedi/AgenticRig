@@ -1,3 +1,4 @@
+import type { RunMode } from "../orchestrator/mode.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PlanStageId, RiskTier } from "../config/schema.js";
@@ -20,6 +21,8 @@ export interface PlanState {
   planId: string;
   epicKey: string;
   requestedBy: string;
+  /** Fixed at plan start: a live plan never resumes dry-run output, nor the other way round (start over instead). */
+  mode?: RunMode;
   status: PlanStatus;
   reason?: string;
   tier: RiskTier;
