@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgenticRig web console</title>
+<meta name="claude:search" content="The AgenticRig web console: pick a Jira epic or story, then watch the harness take it from requirements to user stories, or from spec to release, stage by stage. A diagram of the harness lights up as agents work, checks run, guards block tool calls and people approve gates. Replays recorded runs, or drives the harness live when served locally.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1a1f);--ink:light-dark(#1b2a33,#e6eef0);--mute:light-dark(#5c6b73,#9db0b6);--line:light-dark(#d5e3e6,#24404a);--panel:light-dark(#e8f2f3,#132a32);--teal:#0b4f5c;--teal2:light-dark(#0b4f5c,#7cc4cf);--green:#2a9d8f;--orange:#e4572e;--amber:#f2a541;--sky:#9fc2c9;--card:light-dark(#ffffff,#0f2128)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Calibri,"Segoe UI",Carlito,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Cambria,Georgia,"Times New Roman",serif;font-weight:700;line-height:1.1;margin:0}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+code{font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+pre,.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<!--AGENTICRIG:DATA-->
+</head>
+<body>
+
+<style>
+header{background:var(--teal);color:#fff;padding:14px max(2vw,16px);display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+header h1{font-size:clamp(26px,3vw,36px)}
+header p{margin:2px 0 0;color:#cfe6ea;font-size:15px}
+.modes{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.seg{display:inline-flex;border:1px solid #9fc2c9;border-radius:999px;overflow:hidden}
+.seg button{background:transparent;border:0;color:#fff;padding:9px 18px;min-height:44px}
+.seg button[aria-pressed=true]{background:#fff;color:var(--teal);font-weight:700}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+#modeNote{font-size:14px;color:#cfe6ea;max-width:340px}
+</style>
+<header>
+  <div>
+    <h1>AgenticRig</h1>
+    <p>Agents bring the power. The rig decides where it goes.</p>
+  </div>
+  <div class="modes">
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="mReplay" aria-pressed="true">Replay</button>
+      <button id="mLive" aria-pressed="false">Live</button>
+    </div>
+    <span id="modeNote">Plays back recorded runs.</span>
+  </div>
+</header>
+
+<style>
+main{display:grid;grid-template-columns:minmax(260px,300px) minmax(0,1fr);gap:0;min-height:calc(100vh - 80px)}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+#side{background:var(--panel);padding:16px;border-right:1px solid var(--line)}
+#side h2{font-size:20px;margin-bottom:8px}
+label.f{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:8px 10px;font-size:16px}
+.tabs{display:flex;gap:6px;margin:14px 0 8px}
+.tabs button{flex:1;min-height:40px;border:1px solid var(--line);background:var(--card);border-radius:8px}
+.tabs button[aria-pressed=true]{background:var(--teal);color:#fff;border-color:var(--teal)}
+#list{display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 330px);overflow:auto;padding-right:2px}
+@media(max-width:900px){#list{max-height:none}}
+.item{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.item[aria-current=true]{border-color:var(--teal2);box-shadow:inset 4px 0 0 var(--teal2)}
+.item b{font-size:14px}
+.item span.s{display:block;font-size:15px;line-height:1.3;margin:2px 0 5px}
+.tag{display:inline-block;font-size:13px;line-height:1;padding:4px 7px;border-radius:999px;margin:0 4px 2px 0;border:1px solid var(--line);color:var(--mute)}
+.tag.high{background:var(--orange);border-color:var(--orange);color:#fff}
+.tag.medium{background:var(--amber);border-color:var(--amber);color:#1b2a33}
+.tag.low{background:var(--green);border-color:var(--green);color:#fff}
+.tag.rec{border-color:var(--teal2);color:var(--teal2)}
+.child{margin-left:14px}
+#startBox{margin-top:14px;padding:12px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
+#startBox p{margin:0 0 8px;font-size:15px}
+.primary{width:100%;min-height:46px;border:0;border-radius:10px;background:var(--orange);color:#fff;font-weight:700;font-size:17px}
+.primary:disabled{opacity:.5;cursor:not-allowed}
+.check{display:flex;gap:8px;align-items:center;font-size:15px;margin:8px 0}
+.check input{width:20px;height:20px}
+</style>
+<main>
+<aside id="side">
+  <h2>Backlog</h2>
+  <label class="f" for="project">Project</label>
+  <select id="project"></select>
+  <div class="tabs" role="group" aria-label="Item type">
+    <button id="tEpics" aria-pressed="true">Epics</button>
+    <button id="tStories" aria-pressed="false">Stories</button>
+  </div>
+  <div id="list" aria-label="Work items"></div>
+  <div id="startBox">
+    <p id="startText">Pick an epic to plan, or a story to deliver.</p>
+    <div id="liveOpts" hidden>
+      <label class="check"><input type="checkbox" id="dryRun" checked> Dry run: offline agent, nothing written to Jira</label>
+    </div>
+    <button class="primary" id="start" disabled>Play</button>
+<div class="controls" id="controls">
+  <button id="play">Play</button>
+  <button id="step">Step</button>
+  <button id="toGate">Next gate</button>
+  <button id="restart">Restart</button>
+  <select id="speed" aria-label="Replay speed"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option><option value="10">10x</option></select>
+  <div id="progress" aria-label="Progress"><i></i></div>
+  <button id="kill" hidden>Kill switch</button>
+</div>
+  </div>
+</aside>
+
+<section id="work">
+<style>
+#work{padding:16px max(2vw,16px) 28px;display:flex;flex-direction:column;gap:14px}
+#banner{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;justify-content:space-between}
+#banner h2{font-size:clamp(24px,2.6vw,34px)}
+#banner .meta{color:var(--mute);font-size:15px}
+#honest{font-size:14px;color:var(--mute);margin:0}
+.rig{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
+@media(min-width:1560px){.rig{grid-template-columns:minmax(0,1fr) 190px}.models{flex-direction:column!important}}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.rowlabel{font-size:13px;color:var(--mute);width:100%;margin-bottom:2px}
+.chip{font-size:14px;line-height:1.2;padding:6px 10px;border-radius:8px;background:var(--card);border:1px solid var(--line);transition:background .25s,border-color .25s,color .25s}
+.chip.on{background:var(--teal);border-color:var(--teal);color:#fff}
+.chip.hot{background:var(--amber);border-color:var(--amber);color:#1b2a33}
+.chip.bad{background:var(--orange);border-color:var(--orange);color:#fff}
+.chip.dim{opacity:.55}
+.entry{padding:10px 12px;border:1px dashed var(--line);border-radius:12px}
+.arrow{height:18px;margin:2px 0 2px 28px;border-left:3px solid var(--teal2);position:relative}
+.arrow::after{content:"";position:absolute;left:-8px;bottom:-4px;border:7px solid transparent;border-top:9px solid var(--teal2)}
+.harness{border:2px solid var(--teal2);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:12px;background:var(--panel)}
+.harness>.title{font:700 14px Calibri,"Segoe UI",sans-serif;color:var(--teal2)}
+.lane{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:4px 2px 8px}
+.stage{flex:1 1 0;min-width:88px;max-width:180px;background:var(--card);border:2px solid var(--line);border-radius:12px;padding:8px 9px;display:flex;flex-direction:column;gap:3px;text-align:left;transition:border-color .25s,box-shadow .25s}
+.stage h3{font-size:17px}
+.stage .role{font-size:13px;color:var(--mute);line-height:1.2}
+.stage .st{font-size:13px;font-weight:700}
+.stage .dots{display:flex;gap:3px;flex-wrap:wrap;min-height:10px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
+.dot.x{background:var(--orange)}
+.stage[data-s=running]{border-color:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 35%,transparent)}
+.stage[data-s=passed]{border-color:var(--green)}
+.stage[data-s=retry]{border-color:var(--orange)}
+.stage[data-s=stale]{border-style:dashed;opacity:.75}
+.stage[aria-current=true]{box-shadow:0 0 0 3px var(--teal2)}
+.stage[data-s=running] .st{color:#b86e00}
+.stage[data-s=passed] .st{color:var(--green)}
+.stage[data-s=retry] .st{color:var(--orange)}
+.gate{flex:0 0 auto;min-width:46px;padding:0 3px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:13px;line-height:1.1;color:var(--mute);text-align:center;overflow-wrap:anywhere}
+.gate i{display:block;width:20px;height:20px;transform:rotate(45deg);border:2px solid var(--line);background:var(--card)}
+.gate.req i{border-color:var(--orange)}
+.gate.wait i{background:var(--orange);border-color:var(--orange);animation:pulse 1s infinite alternate}
+.gate.ok i{background:var(--green);border-color:var(--green)}
+.gate.no i{background:#7a1d08;border-color:#7a1d08}
+.gate.na{opacity:.4}
+.gate .line{width:100%;border-top:2px solid var(--line)}
+.out{flex:0 0 auto;align-self:center;font-size:13px;color:var(--mute);padding-left:6px}
+@keyframes pulse{to{transform:rotate(45deg) scale(1.2)}}
+.sdk{border-radius:10px;background:var(--teal);color:#fff;padding:8px 12px;font-size:14px}
+.models{border:2px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card)}
+.models h3{font-size:16px;margin-right:4px}
+.obs{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.obs>div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.obs b{display:block;font:700 22px Cambria,Georgia,serif}
+.obs span{font-size:13px;color:var(--mute)}
+.bar{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--green);transition:width .4s}
+</style>
+<div id="banner">
+  <div>
+    <h2 id="itemTitle">Pick a work item</h2>
+    <div class="meta" id="itemMeta">The harness diagram below lights up as the run goes.</div>
+  </div>
+</div>
+<p id="honest"></p>
+
+<div class="rig">
+  <div>
+    <div class="entry">
+      <div class="row"><span class="rowlabel">Entry points</span>
+        <span class="chip" data-c="vscode">VS Code</span><span class="chip" data-c="cli">CLI</span><span class="chip on" data-c="web">Web console</span><span class="chip" data-c="jira">Jira triggers</span><span class="chip" data-c="github">GitHub triggers</span>
+      </div>
+    </div>
+    <div class="arrow" aria-hidden="true"></div>
+    <div class="harness">
+      <div class="title">AgenticRig harness</div>
+      <div class="row"><span class="rowlabel">Orchestration</span>
+        <span class="chip" data-c="state">Workflow state</span><span class="chip" data-c="risk" id="riskChip">Risk tier</span><span class="chip" data-c="budget">Retry budgets</span><span class="chip" data-c="gates">Human gates</span><span class="chip" data-c="kill">Kill switch</span><span class="chip" data-c="rework">Re-run, rework</span><span class="chip" data-c="memory">Agent memory</span>
+      </div>
+      <div>
+        <span class="rowlabel" id="laneLabel">Stages and agent roles</span>
+        <div class="lane" id="lane"></div>
+      </div>
+      <div class="row"><span class="rowlabel">Guides and sensors</span>
+        <span class="chip" data-c="claudemd">CLAUDE.md</span><span class="chip" data-c="paths">Path rules</span><span class="chip" data-c="skills">Skills</span><span class="chip" data-c="deny">Deny lists</span><span class="chip" data-c="pretool">Pre-tool hooks</span><span class="chip" data-c="sensors">Post-tool sensors</span><span class="chip dim" data-c="evals" title="Target state: AGNTRIG-143">Golden-set evals (planned)</span>
+      </div>
+      <div class="row"><span class="rowlabel">Pack plugins</span>
+        <span class="chip" data-c="phi">HLS: PHI, HIPAA rules</span><span class="chip" data-c="fhir">FHIR R4 validator</span><span class="chip" data-c="consent">Matching, consent</span><span class="chip dim">Telco pack</span><span class="chip dim">Retail pack</span>
+      </div>
+      <div class="sdk">Claude Agent SDK, behind a swappable adapter: guards, gates, memory and packs stay in the harness</div>
+    </div>
+  </div>
+  <div class="models">
+    <h3>Models in the client's cloud</h3>
+    <span class="chip on" id="mdlA">Claude via Anthropic API</span>
+    <span class="chip" id="mdlB">Amazon Bedrock</span>
+    <span class="chip" id="mdlV">Google Vertex AI</span>
+    <h3>Outputs</h3>
+    <span class="chip" data-c="ojira">Jira</span>
+    <span class="chip" data-c="oconf">Confluence</span>
+    <span class="chip" data-c="opr">GitHub pull request</span>
+  </div>
+</div>
+
+<div class="obs" aria-label="Observability">
+  <div><b id="oCost">$0.00</b><span id="oCostL">Model cost</span><div class="bar"><i id="oCostBar"></i></div></div>
+  <div><b id="oAttempts">0</b><span>Agent attempts</span></div>
+  <div><b id="oChecks">0 / 0</b><span>Checks passed / failed</span></div>
+  <div><b id="oBlocks">0</b><span>Guard blocks</span></div>
+  <div><b id="oGates">0</b><span>Gate decisions</span></div>
+  <div><b id="oAudit">0</b><span>Audit records, hash-chained</span></div>
+</div>
+
+<style>
+.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center;margin-top:10px}
+#progress,#speed,#kill{grid-column:1/-1}
+.controls button,.controls select{min-height:44px;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:0 12px}
+.controls button:disabled,.controls select:disabled{opacity:.45}
+.controls select{width:100%}
+#progress{flex:1 1 100%;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+#progress i{display:block;height:100%;width:0;background:var(--teal2)}
+#gateCard{position:fixed;right:16px;bottom:16px;z-index:5;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;border:2px solid var(--orange);border-radius:14px;padding:14px;background:var(--card);box-shadow:0 12px 32px rgba(0,0,0,.25)}
+#gateCard h3{font-size:22px;margin-bottom:6px;padding-right:56px}
+#gHide{position:absolute;top:10px;right:10px;min-height:36px;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:0 10px;font-size:14px}
+#gateCard p{margin:4px 0}
+#gateCard .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#gateCard .btns button{min-height:44px;border-radius:10px;padding:0 18px;border:0;font-weight:700}
+.approve{background:var(--green);color:#fff}
+.reject{background:var(--card);color:var(--orange);border:2px solid var(--orange)!important}
+#gateSummary{white-space:pre-wrap;font-size:14px;max-height:160px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px}
+@media(max-width:1100px){.split{grid-template-columns:minmax(0,1fr)}}
+.pane{border:1px solid var(--line);border-radius:14px;background:var(--card);display:flex;flex-direction:column;min-height:360px;max-height:640px}
+.pane h3{font-size:18px;padding:12px 14px 6px}
+.ptabs{display:flex;gap:4px;padding:0 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ptabs button{border:0;background:transparent;padding:10px 10px;min-height:44px;border-bottom:3px solid transparent;color:var(--mute)}
+.ptabs button[aria-pressed=true]{border-bottom-color:var(--teal2);color:var(--ink);font-weight:700}
+.pbody{overflow:auto;padding:10px 14px 14px;flex:1}
+#feed{list-style:none;margin:0;padding:0;font-size:14px}
+#feed li{display:grid;grid-template-columns:62px 18px minmax(0,1fr);gap:6px;padding:4px 0;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent)}
+#feed time{color:var(--mute);font-variant-numeric:tabular-nums}
+#feed .g{font-weight:700;text-align:center}
+#feed .deny .g,#feed .fail .g{color:var(--orange)}
+#feed .pass .g{color:var(--green)}
+#feed .gt .g{color:var(--orange)}
+#feed .tool{color:var(--mute)}
+#log{font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;margin:0}
+.md{font-size:15px;line-height:1.5}
+.md h1{font-size:24px;margin:10px 0 8px}.md h2{font-size:20px;margin:16px 0 6px}.md h3{font-size:17px;margin:12px 0 4px}
+.md table{border-collapse:collapse;font-size:14px;margin:8px 0}
+.md th,.md td{border:1px solid var(--line);padding:4px 7px;text-align:left;vertical-align:top}
+.md th{background:var(--panel)}
+.md pre{background:var(--panel);padding:8px;border-radius:8px}
+.md blockquote{margin:6px 0;padding:2px 10px;border-left:3px solid var(--line);color:var(--mute)}
+.kv{display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:4px 12px;font-size:14px;margin:6px 0 12px}
+.kv dt{color:var(--mute)}.kv dd{margin:0}
+.checks{list-style:none;padding:0;margin:6px 0 12px;font-size:14px}
+.checks li{padding:3px 0}
+.ok{color:var(--green);font-weight:700}.ko{color:var(--orange);font-weight:700}
+.empty{color:var(--mute);font-size:15px;padding:10px 0}
+.docs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+.docs button{min-height:36px;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:0 10px;font-size:14px}
+.docs button[aria-pressed=true]{background:var(--teal);color:#fff;border-color:var(--teal)}
+</style>
+
+
+<div id="gateCard" hidden>
+  <button id="gHide" aria-label="Hide the gate card">Hide</button>
+  <h3 id="gateTitle">Gate</h3>
+  <p id="gateWhy"></p>
+  <div id="gateSummary" hidden></div>
+  <div id="gateLive" hidden>
+    <label class="f" for="approver">Your name or email (recorded on the decision)</label>
+    <input type="text" id="approver" autocomplete="email">
+    <label class="f" for="gateComment">Comment (sent back to the agent if you reject)</label>
+    <textarea id="gateComment" rows="2"></textarea>
+  </div>
+  <div class="btns">
+    <button class="approve" id="gApprove">Approve</button>
+    <button class="reject" id="gReject">Reject</button>
+  </div>
+  <p id="gateMsg" class="empty"></p>
+</div>
+
+<div class="split">
+  <div class="pane">
+    <h3>Activity</h3>
+    <div class="ptabs" role="group" aria-label="Activity view">
+      <button id="aFeed" aria-pressed="true">Audit trail</button>
+      <button id="aLog" aria-pressed="false">Console</button>
+    </div>
+    <div class="pbody" id="feedBody"><ul id="feed"></ul></div>
+    <div class="pbody" id="logBody" hidden><pre id="log"></pre></div>
+  </div>
+  <div class="pane">
+    <h3 id="stageTitle">Stage</h3>
+    <div class="ptabs" role="group" aria-label="Stage view">
+      <button id="sOut" aria-pressed="true">Output</button>
+      <button id="sChecks" aria-pressed="false">Checks and guards</button>
+      <button id="sEvidence" aria-pressed="false">Evidence</button>
+    </div>
+    <div class="pbody" id="stageBody"></div>
+  </div>
+</div>
+</section>
+</main>
+
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const readJson = (id) => { const el = $(id); if (!el) return null; try { return JSON.parse(el.textContent); } catch { return null; } };
+const CONSOLE = readJson("agenticrig-console");
+const EMBED = readJson("agenticrig-data");
+
+const LANES = {
+  plan: { label: "Plan lane: stages and agent roles", stages: [["requirements", "Requirements", "Requirements engineer"], ["epic", "Epic", "Product manager"], ["stories", "Stories", "Product owner"]], gateAfter: { requirements: "requirements", epic: "epic", stories: "backlog" }, out: "Jira" },
+  delivery: { label: "Delivery lane: stages and agent roles", stages: [["intake", "Intake", "Business analyst"], ["discovery", "Discovery", "Discovery analyst"], ["design", "Design", "Architect"], ["test", "Test", "Test author"], ["build", "Build", "Implementer"], ["review", "Review", "Reviewer"], ["release", "Release", "Release manager"]], gateAfter: { intake: "spec", design: "design", review: "merge", release: "release" }, out: "PR" },
+};
+const PACK_SENSORS = { "pack-patterns": "phi", "content-scan": "phi", "fhir-r4": "fhir" };
+
+const S = {
+  mode: "replay", project: "", issues: [], recordings: {}, summaries: [], filter: "epics", item: null, rec: null,
+  i: 0, playing: false, timer: null, speed: 2, untilGate: false, view: {}, sel: null, stageTab: "out", activity: "feed", docSel: {},
+  live: { polling: null, since: 0, logFrom: 0, job: null, pending: null, lane: null }, info: null,
+};
+
+// ---------- data loading ----------
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "content-type": "application/json", "x-agenticrig-token": CONSOLE.token }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 409) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+async function load() {
+  if (EMBED) {
+    S.project = EMBED.project || ""; S.issues = EMBED.issues || [];
+    for (const r of EMBED.recordings || []) S.recordings[r.id] = r;
+  } else if (CONSOLE) {
+    try {
+      S.info = await api("/api/info");
+      const i = await api("/api/issues");
+      S.project = i.project || CONSOLE.project || ""; S.issues = i.issues || [];
+      S.summaries = await api("/api/recordings").catch(() => []);
+    } catch (e) { $("startText").textContent = `Could not load the backlog: ${e.message}`; }
+  } else {
+    $("startText").textContent = "No data in this page. Start it with: agenticrig ui --repo <your repo>";
+  }
+  $("project").innerHTML = `<option>${esc(S.project || "Project")}</option>`;
+  const liveOk = !!CONSOLE;
+  $("mLive").disabled = !liveOk;
+  $("mLive").title = liveOk ? "" : "Live needs the harness: run agenticrig ui --repo ../MyHealthApp, then open http://127.0.0.1:4317";
+  if (!liveOk) $("modeNote").textContent = "Replay of recorded runs. For live runs, start agenticrig ui on the Mac.";
+  if (S.info) {
+    const p = S.info.provider;
+    $("mdlA").classList.toggle("on", p === "Anthropic API"); $("mdlB").classList.toggle("on", p === "Amazon Bedrock"); $("mdlV").classList.toggle("on", p === "Google Vertex AI");
+  }
+  renderList();
+  const first = S.issues.find((x) => x.recordings.length && x.lane === "plan") || S.issues.find((x) => x.recordings.length) || S.issues[0];
+  if (first) select(first.key);
+}
+async function recording(id) {
+  if (S.recordings[id]) return S.recordings[id];
+  if (!CONSOLE) return null;
+  const r = await api(`/api/recording/${id}`);
+  S.recordings[id] = r;
+  return r;
+}
+
+// ---------- backlog ----------
+function renderList() {
+  const epics = S.filter === "epics";
+  const rows = S.issues.filter((x) => (epics ? x.lane === "plan" : x.lane === "delivery"));
+  const recTag = (x) => {
+    const ids = x.recordings.map((id) => S.recordings[id]?.source || S.summaries.find((r) => r.id === id)?.source || "recorded");
+    return x.recordings.length ? `<span class="tag rec">${ids.includes("scripted") ? "scripted replay" : ids.includes("dry-run") ? "dry-run replay" : "recorded run"}</span>` : "";
+  };
+  $("list").innerHTML = rows.length ? rows.map((x) => `<button class="item${!epics && x.parent ? " child" : ""}" data-k="${esc(x.key)}" aria-current="${S.item?.key === x.key}">
+    <b>${esc(x.key)}</b> <span class="tag ${esc(x.tier)}">${esc(x.tier)} risk</span>${recTag(x)}
+    <span class="s">${esc(x.summary)}</span>
+    <span class="tag">${esc(x.issueType)}</span>${x.parent ? `<span class="tag">in ${esc(x.parent)}</span>` : ""}${(x.labels || []).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join("")}
+  </button>`).join("") : `<p class="empty">No ${epics ? "epics" : "stories"} in this project.</p>`;
+}
+$("list").addEventListener("click", (e) => { const b = e.target.closest(".item"); if (b) select(b.dataset.k); });
+$("tEpics").onclick = () => { S.filter = "epics"; $("tEpics").setAttribute("aria-pressed", "true"); $("tStories").setAttribute("aria-pressed", "false"); renderList(); };
+$("tStories").onclick = () => { S.filter = "stories"; $("tStories").setAttribute("aria-pressed", "true"); $("tEpics").setAttribute("aria-pressed", "false"); renderList(); };
+
+async function select(key) {
+  stop(); stopPolling();
+  const it = S.issues.find((x) => x.key === key);
+  if (!it) return;
+  S.item = it;
+  if ((it.lane === "plan") !== (S.filter === "epics")) (it.lane === "plan" ? $("tEpics") : $("tStories")).click();
+  renderList();
+  S.rec = null; S.i = 0; S.docSel = {};
+  resetView(it.lane, it.tier, it.gates);
+  $("log").textContent = "";
+  $("itemTitle").textContent = `${it.key}: ${it.summary}`;
+  $("itemMeta").textContent = `${it.issueType} · ${it.tier} risk (${(it.tierReasons || []).join("; ")}) · gates: ${(it.gates || []).join(", ") || "none"}`;
+  if (S.mode === "replay") {
+    const id = it.recordings.find((r) => r.endsWith(it.lane === "plan" ? ":plan" : ":delivery")) || it.recordings[0];
+    S.rec = id ? await recording(id) : null;
+    if (S.rec) resetView(S.rec.lane, S.rec.tier, it.gates.length ? it.gates : Object.keys(S.rec.gates));
+    honest();
+    $("start").disabled = !S.rec;
+    $("start").textContent = S.rec ? (it.lane === "plan" ? "Play: generate requirements, epic and stories" : "Play: spec to release") : "No recording for this item";
+    $("startText").textContent = S.rec ? `${S.rec.events.length} recorded events. Gates pause the replay until you approve.` : (CONSOLE ? "No recording yet. Switch to Live to run it." : "No recording for this item. Run it live with agenticrig ui.");
+  } else {
+    honest();
+    $("start").disabled = false;
+    $("start").textContent = it.lane === "plan" ? `Plan ${it.key}: requirements, epic, stories` : `Run ${it.key}: spec to release`;
+    $("startText").textContent = it.lane === "plan" ? "Runs agenticrig plan. Agents only read; the harness writes Jira after the backlog gate." : "Runs agenticrig run. Agents work on a branch; the harness commits and opens the pull request.";
+    startPolling(false);
+  }
+  render();
+}
+
+function honest() {
+  const r = S.rec, h = $("honest");
+  if (S.mode === "live") { h.textContent = "Live: this console drives the AgenticRig CLI on this machine. Every check, gate and audit record below is the harness's own."; return; }
+  if (!r) { h.textContent = ""; return; }
+  const when = r.startedAt ? new Date(r.startedAt).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : "";
+  h.textContent = r.source === "scripted"
+    ? `Replay of a plan-lane dry run (${when}). The harness's checks, gates, rendered documents and audit log are real; the agents' answers were scripted for this demo, with two deliberate mistakes for the checks to catch.`
+    : r.source === "dry-run" ? `Replay of a dry run (${when}): the harness's offline agent, no model, nothing written to Jira.`
+    : `Replay of a recorded run (${when}): real agents and the real harness, played back from the run's hash-chained audit log.`;
+}
+
+// ---------- view model ----------
+function resetView(lane, tier, gates) {
+  const L = LANES[lane];
+  S.view = { lane, tier, gates: new Set(gates || []), stages: Object.fromEntries(L.stages.map(([id]) => [id, { s: "pending", attempts: 0, checks: [], denials: [], tools: 0, skills: new Set() }])), gateState: {}, current: null, attempts: 0, pass: 0, fail: 0, blocks: 0, decisions: 0, audit: 0, feed: [], outputs: { jira: 0, conf: 0, pr: 0 }, pendingGate: null, rework: null, cost: 0 };
+  S.sel = L.stages[0][0];
+  $("laneLabel").textContent = L.label;
+  const rc = $("riskChip");
+  rc.textContent = `Risk tier: ${tier || "n/a"}`;
+  rc.className = `chip ${tier === "high" ? "bad" : tier === "medium" ? "hot" : tier === "low" ? "on" : ""}`;
+  document.querySelectorAll(".chip[data-c]").forEach((c) => c.classList.remove("hot", "bad"));
+  $("gateCard").hidden = true;
+}
+function flash(c, cls = "hot") {
+  const el = document.querySelector(`.chip[data-c="${c}"]`);
+  if (!el) return;
+  el.classList.add(cls);
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove(cls), 700 / Math.min(S.speed, 4));
+}
+const time = (at) => { const d = new Date(at); return isNaN(d) ? "" : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }); };
+
+function apply(e) {
+  const V = S.view, st = e.stage && V.stages[e.stage];
+  V.audit++;
+  const feed = (cls, glyph, text) => V.feed.push({ cls, glyph, text, at: e.at });
+  switch (e.k) {
+    case "start": flash("state", "on"); flash("risk"); feed("", "●", e.text + (e.reason ? ` (${e.reason})` : "")); break;
+    case "screen": flash("pretool"); feed("pass", "✓", e.text); break;
+    case "attempt":
+      if (st) { st.s = "running"; st.attempts++; V.attempts++; V.current = e.stage; S.sel = e.stage; }
+      flash("state", "on"); flash("claudemd"); feed("", "▸", e.text); break;
+    case "agent": feed("tool", "·", e.text); break;
+    case "tool":
+      if (st) st.tools++;
+      if (e.tool === "Skill") { flash("skills"); if (st) st.skills.add(e.target); }
+      else if (/^(Write|Edit|MultiEdit)$/.test(e.tool)) { flash("paths"); flash("pretool"); flash("phi"); }
+      else flash("pretool");
+      if (/^mcp__/.test(e.tool) || /jira/i.test(e.tool)) flash("jira");
+      feed("tool", "·", `${e.tool}${e.target ? ` ${e.target}` : ""}`); break;
+    case "deny":
+      V.blocks++; if (st) st.denials.push(e);
+      flash("deny", "bad"); flash("pretool", "bad");
+      feed("deny", "✕", `Guard blocked ${e.tool} ${e.target}: ${e.reason}`); break;
+    case "sensors": {
+      flash("sensors");
+      for (const r of e.results || []) { if (PACK_SENSORS[r.name]) flash(PACK_SENSORS[r.name], r.ok ? "hot" : "bad"); if (r.ok) V.pass++; else V.fail++; }
+      const failed = (e.results || []).filter((r) => !r.ok);
+      if (st) {
+        st.checks = e.results || [];
+        st.lastAttempt = e.attempt;
+        st.s = failed.length ? "retry" : "passed";
+        if (failed.length) flash("budget", "bad");
+      }
+      feed(failed.length ? "fail" : "pass", failed.length ? "✕" : "✓", e.text); break;
+    }
+    case "gate": {
+      V.gateState[e.gate] = e.status;
+      flash("gates", e.status === "pending" ? "hot" : "on");
+      if (e.status === "pending") V.pendingGate = e.gate; else { V.decisions++; if (V.pendingGate === e.gate) V.pendingGate = null; }
+      if (e.status === "rejected" && e.gate) { const s = Object.entries(LANES[V.lane].gateAfter).find(([, g]) => g === e.gate)?.[0]; if (s && V.stages[s]) V.stages[s].s = "retry"; }
+      feed("gt", "◆", e.text + (e.comment ? `: "${e.comment}"` : "")); break;
+    }
+    case "rework": {
+      flash("rework", "hot");
+      const ids = LANES[V.lane].stages.map(([id]) => id);
+      ids.slice(ids.indexOf(e.stage)).forEach((id) => { if (V.stages[id]) V.stages[id].s = "stale"; });
+      for (const g of Object.keys(V.gateState)) V.gateState[g] = undefined;
+      V.rework = e;
+      feed("gt", "↺", `${e.text}: ${e.reason}`); break;
+    }
+    case "after-failed": flash("opr", "bad"); feed("fail", "!", e.text); break;
+    case "jira": V.outputs.jira++; flash("ojira", "on"); flash("jira"); feed("", "→", e.text); break;
+    case "confluence": V.outputs.conf++; flash("oconf", "on"); feed("", "→", e.text); break;
+    case "trace": flash("sensors"); feed("pass", "✓", e.text); break;
+    case "docs": feed("", "→", e.text); break;
+    case "publish": flash("ojira", "on"); feed("pass", "✓", e.text); break;
+    case "report": flash("ojira", "on"); flash("oconf", "on"); feed("pass", "✓", e.text); break;
+    default: feed("tool", "·", e.text || e.k);
+  }
+}
+
+// ---------- rendering ----------
+function render() {
+  const V = S.view, L = LANES[V.lane || (S.item?.lane ?? "plan")];
+  if (!L) return;
+  const gateCls = (g) => {
+    if (!g) return null;
+    const s = V.gateState[g];
+    const applies = V.gates.has(g) || g === "backlog";
+    return s === "pending" ? "wait" : s === "approved" ? "ok" : s === "rejected" ? "no" : applies ? "req" : "na";
+  };
+  $("lane").innerHTML = L.stages.map(([id, name, role]) => {
+    const st = V.stages[id] || { s: "pending", attempts: 0, checks: [] };
+    const label = { pending: "Waiting", running: "Agent working", passed: "Checks passed", retry: "Retrying with feedback", stale: "Stale: runs again" }[st.s] || st.s;
+    const g = L.gateAfter[id];
+    const gc = gateCls(g);
+    return `<button class="stage" data-id="${id}" data-s="${st.s}" aria-current="${S.sel === id}">
+      <h3>${esc(name)}</h3><span class="role">${esc(role)}</span><span class="st">${esc(label)}</span>
+      <span class="role">${st.attempts ? `attempt ${st.attempts}` : ""}${st.denials?.length ? ` · ${st.denials.length} blocked` : ""}</span>
+      <span class="dots">${(st.checks || []).map((c) => `<span class="dot${c.ok ? "" : " x"}" title="${esc(c.name)}"></span>`).join("")}</span>
+    </button>${g ? `<div class="gate ${gc}" title="Gate: ${esc(g)}"><i></i><span>${esc(g)}</span></div>` : `<div class="gate na"><span class="line"></span></div>`}`;
+  }).join("") + `<span class="out">→ ${esc(L.out)}</span>`;
+  const total = S.rec?.events.length || 0;
+  const costTotal = S.rec?.costUsd ?? 0;
+  const frac = total ? S.i / total : 0;
+  const cost = S.mode === "replay" ? costTotal * frac : (S.rec?.costUsd ?? 0);
+  $("oCost").textContent = `$${cost.toFixed(2)}`;
+  $("oCostL").textContent = S.mode === "replay" && S.rec ? `Model cost (recorded total $${costTotal.toFixed(2)})` : "Model cost";
+  $("oCostBar").style.width = `${Math.min(100, (cost / 10) * 100)}%`;
+  $("oAttempts").textContent = V.attempts; $("oChecks").textContent = `${V.pass} / ${V.fail}`; $("oBlocks").textContent = V.blocks; $("oGates").textContent = V.decisions; $("oAudit").textContent = V.audit;
+  $("progress").firstElementChild.style.width = `${(frac * 100).toFixed(1)}%`;
+  const feed = V.feed.slice(-400);
+  $("feed").innerHTML = feed.map((f) => `<li class="${f.cls}"><time>${esc(time(f.at))}</time><span class="g">${esc(f.glyph)}</span><span>${esc(f.text)}</span></li>`).join("");
+  const fb = $("feedBody"); fb.scrollTop = fb.scrollHeight;
+  renderStage();
+  renderGate();
+  $("play").textContent = S.playing ? "Pause" : (S.i >= total && total ? "Replay again" : "Play");
+}
+$("lane").addEventListener("click", (e) => { const b = e.target.closest(".stage"); if (b) { S.sel = b.dataset.id; renderStage(); render(); } });
+
+function docsFor(stage) {
+  const d = S.rec?.docs?.[stage] || {};
+  const st = S.view.stages[stage];
+  const shown = S.mode === "live" || st?.s === "passed" || (S.rec && S.i >= S.rec.events.length);
+  return shown ? d : {};
+}
+function renderStage() {
+  const id = S.sel, V = S.view, L = LANES[V.lane];
+  if (!L || !id) { $("stageBody").innerHTML = ""; return; }
+  const name = L.stages.find((x) => x[0] === id)?.[1] || id;
+  $("stageTitle").textContent = `${name} stage`;
+  const st = V.stages[id] || {};
+  const recSt = S.rec?.stages?.[id];
+  let html = "";
+  if (S.stageTab === "out") {
+    const docs = docsFor(id);
+    const names = Object.keys(docs);
+    if (recSt?.summary && (st.s === "passed" || S.mode === "live")) html += `<p><b>Agent's summary:</b> ${esc(recSt.summary)}</p>`;
+    if (names.length) {
+      const pick = S.docSel[id] && docs[S.docSel[id]] ? S.docSel[id] : names[0];
+      html += `<div class="docs">${names.map((n) => `<button data-doc="${esc(n)}" aria-pressed="${n === pick}">${esc(n.split("/").pop())}</button>`).join("")}</div>`;
+      html += `<div class="md">${pick.endsWith(".csv") ? csv(docs[pick]) : md(docs[pick])}</div>`;
+    } else html += `<p class="empty">${st.s === "running" ? "The agent is working. Its output appears here when the stage's checks pass." : st.s === "passed" ? "This stage produces no document of its own; see Checks and guards." : "Not run yet."}</p>`;
+  } else if (S.stageTab === "checks") {
+    const probs = S.rec?.problems?.[id];
+    html += `<h3 style="padding:0;font-size:16px">Checks after the last attempt</h3>`;
+    html += st.checks?.length ? `<ul class="checks">${st.checks.map((c) => `<li><span class="${c.ok ? "ok" : "ko"}">${c.ok ? "Passed" : "Failed"}</span> ${esc(c.name)}</li>`).join("")}</ul>` : `<p class="empty">No checks run yet.</p>`;
+    if (probs) html += Object.entries(probs).map(([a, ps]) => `<p><b>Attempt ${esc(a)}: what the check sent back to the agent</b></p><ul class="checks">${ps.map((p) => `<li><span class="ko">✕</span> ${esc(p)}</li>`).join("")}</ul>`).join("");
+    html += `<h3 style="padding:0;font-size:16px">Guard blocks (pre-tool hook)</h3>`;
+    html += st.denials?.length ? `<ul class="checks">${st.denials.map((d) => `<li><span class="ko">Blocked</span> ${esc(d.tool)} <code>${esc(d.target)}</code><br>${esc(d.reason)}</li>`).join("")}</ul>` : `<p class="empty">No tool call blocked in this stage.</p>`;
+    const skills = [...(st.skills || [])];
+    html += `<h3 style="padding:0;font-size:16px">Skills loaded</h3>${skills.length ? `<p>${skills.map((s) => `<span class="tag">${esc(s)}</span>`).join("")}</p>` : `<p class="empty">None yet.</p>`}`;
+    html += `<p class="empty">${st.tools || 0} tool call(s) checked by the guard in this stage.</p>`;
+  } else {
+    const r = S.rec;
+    if (!r) html = `<p class="empty">No evidence yet.</p>`;
+    else {
+      const facts = Object.entries(r.facts || {}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${Array.isArray(v) ? (v.length ? v.map((x) => `<code>${esc(x)}</code>`).join(" ") : "none") : /^https?:/.test(String(v)) ? `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` : esc(v)}</dd>`).join("");
+      const gates = Object.entries(r.gates || {}).map(([g, d]) => `<dt>Gate ${esc(g)}</dt><dd>${esc(d.status)}${d.by ? ` by ${esc(d.by)}` : ""}</dd>`).join("");
+      html = `<dl class="kv"><dt>Run status</dt><dd>${esc(r.status)}</dd><dt>Requested by</dt><dd>${esc(r.requestedBy || "")}</dd><dt>Risk tier</dt><dd>${esc(r.tier)}: ${esc((r.tierReasons || []).join("; "))}</dd><dt>Model cost</dt><dd>$${Number(r.costUsd || 0).toFixed(2)}</dd>${gates}${facts}</dl>`;
+      const last = r.events.filter((e) => e.hash).slice(-1)[0];
+      if (last) html += `<p class="empty">Audit chain: ${r.events.length} events replayed; last record hash <code>${esc(last.hash)}…</code>. Each record carries the hash of the one before, so <code>agenticrig verify-audit ${esc(r.key)}</code> detects any edit.</p>`;
+      const all = Object.entries(r.docs || {}).flatMap(([s, d]) => Object.keys(d).map((n) => `<li><code>${esc(n)}</code> (${esc(s)})</li>`));
+      if (all.length) html += `<p><b>Documents the run produced</b></p><ul>${all.join("")}</ul>`;
+    }
+  }
+  $("stageBody").innerHTML = html;
+}
+$("stageBody").addEventListener("click", (e) => { const b = e.target.closest("[data-doc]"); if (b) { S.docSel[S.sel] = b.dataset.doc; renderStage(); } });
+for (const [b, t] of [["sOut", "out"], ["sChecks", "checks"], ["sEvidence", "evidence"]]) $(b).onclick = () => { S.stageTab = t; for (const x of ["sOut", "sChecks", "sEvidence"]) $(x).setAttribute("aria-pressed", String(x === b)); renderStage(); };
+$("aFeed").onclick = () => { $("aFeed").setAttribute("aria-pressed", "true"); $("aLog").setAttribute("aria-pressed", "false"); $("feedBody").hidden = false; $("logBody").hidden = true; };
+$("aLog").onclick = () => { $("aLog").setAttribute("aria-pressed", "true"); $("aFeed").setAttribute("aria-pressed", "false"); $("feedBody").hidden = true; $("logBody").hidden = false; };
+
+function renderGate() {
+  const V = S.view, card = $("gateCard");
+  const g = S.mode === "live" ? S.live.pending?.gate : V.pendingGate;
+  if (!g || S.hiddenGate === `${S.item?.key}:${g}:${S.i}`) { card.hidden = true; return; }
+  card.hidden = false;
+  const who = S.rec?.requestedBy || S.live.job?.requestedBy || "";
+  $("gateTitle").textContent = `Gate: ${g}`;
+  const sep = V.tier === "high" ? ` High risk: ${who ? `${who} started this run and` : "whoever started this run"} cannot approve it.` : "";
+  $("gateWhy").textContent = `${{ spec: "A person checks the spec and its acceptance criteria before any design or code.", design: "A person checks the design, its file plan and ADRs before tests and code are written.", merge: "A person approves the merge.", release: "A person approves the release.", requirements: "A person checks the requirements before the epic is rewritten.", epic: "A person checks the enhanced epic before it is split into stories.", backlog: "Nothing reaches Jira until a person approves the backlog." }[g] || "A person decides."}${sep}`;
+  if (S.mode === "live") {
+    $("gateLive").hidden = false;
+    const p = S.live.pending;
+    $("gateSummary").hidden = !p?.summary; $("gateSummary").textContent = p?.summary ? `${p.summary}${p.evidence?.length ? `\n\nEvidence:\n- ${p.evidence.join("\n- ")}` : ""}` : "";
+    $("gApprove").hidden = false; $("gApprove").textContent = "Approve and continue"; $("gReject").hidden = false;
+  } else {
+    $("gateLive").hidden = true; $("gateSummary").hidden = true;
+    const next = S.rec?.events.slice(S.i).find((e) => e.k === "gate" && e.gate === g && e.status !== "pending");
+    $("gApprove").hidden = !next;
+    $("gApprove").textContent = next ? `Approve (recorded: ${next.status} by ${next.by})` : "Approve";
+    $("gReject").hidden = true;
+    $("gateMsg").textContent = next ? "" : "The recording ends here: this gate was still waiting for a person when the run was recorded.";
+  }
+}
+
+// ---------- replay ----------
+const DELAY = { tool: 110, agent: 250, attempt: 650, sensors: 900, gate: 700, deny: 900, rework: 1400, start: 700 };
+function stop() { S.playing = false; S.untilGate = false; clearTimeout(S.timer); }
+function tick() {
+  if (!S.playing || !S.rec) return;
+  if (S.i >= S.rec.events.length) { stop(); render(); return; }
+  const e = S.rec.events[S.i++];
+  apply(e);
+  render();
+  if (e.k === "gate" && e.status === "pending") {
+    const next = S.rec.events.slice(S.i).find((x) => x.k === "gate" && x.gate === e.gate && x.status !== "pending");
+    if (next) { stop(); render(); return; }
+  }
+  const fast = S.untilGate ? 0 : (DELAY[e.k] ?? 400) / S.speed;
+  S.timer = setTimeout(tick, fast);
+}
+function play() {
+  if (!S.rec) return;
+  if (S.i >= S.rec.events.length) restart();
+  S.playing = true; tick();
+}
+function restart() { stop(); S.i = 0; resetView(S.rec.lane, S.rec.tier, S.item?.gates?.length ? S.item.gates : Object.keys(S.rec.gates)); render(); }
+$("play").onclick = () => { if (S.mode !== "replay") return; if (S.playing) { stop(); render(); } else play(); };
+$("step").onclick = () => { if (S.mode !== "replay" || !S.rec) return; stop(); if (S.i < S.rec.events.length) { const pend = S.view.pendingGate; if (pend) approveReplay(); else { apply(S.rec.events[S.i++]); } } render(); };
+$("toGate").onclick = () => { if (S.mode !== "replay" || !S.rec) return; if (S.view.pendingGate) return; S.untilGate = true; S.playing = true; tick(); };
+$("restart").onclick = () => { if (S.mode === "replay" && S.rec) restart(); };
+$("speed").onchange = () => { S.speed = Number($("speed").value) || 2; };
+$("start").onclick = () => { if (S.mode === "replay") { restart(); play(); } else startLive(); };
+function approveReplay() {
+  const g = S.view.pendingGate;
+  while (S.i < S.rec.events.length) {
+    const e = S.rec.events[S.i++];
+    apply(e);
+    if (e.k === "gate" && e.gate === g && e.status !== "pending") break;
+  }
+}
+$("gApprove").onclick = () => {
+  if (S.mode === "replay") { approveReplay(); render(); S.playing = true; S.untilGate = false; S.timer = setTimeout(tick, 500); }
+  else decideLive(false);
+};
+$("gReject").onclick = () => { if (S.mode === "live") decideLive(true); };
+$("gHide").onclick = () => { S.hiddenGate = `${S.item?.key}:${S.mode === "live" ? S.live.pending?.gate : S.view.pendingGate}:${S.i}`; renderGate(); };
+
+// ---------- live ----------
+function stopPolling() { clearTimeout(S.live.polling); S.live.polling = null; }
+function startPolling(fresh) {
+  stopPolling();
+  if (!CONSOLE || !S.item) return;
+  // Every (re)start rebuilds the view from the run's whole audit log, once.
+  const gen = (S.live.gen = (S.live.gen || 0) + 1);
+  S.live.since = 0; S.live.logFrom = 0; S.rec = null;
+  resetView(S.item.lane, S.item.tier, S.item.gates);
+  if (!fresh) $("log").textContent = "";
+  const key = S.item.key, lane = S.item.lane;
+  const poll = async () => {
+    if (gen !== S.live.gen || S.item?.key !== key || S.mode !== "live") return;
+    try {
+      const wantDocs = Object.values(S.view.stages).some((s) => s.s === "passed");
+      const r = await api(`/api/live/${key}?lane=${lane}&since=${S.live.since}&logFrom=${S.live.logFrom}${wantDocs ? "&docs=1" : ""}`);
+      if (gen !== S.live.gen) return;
+      if (r.recording) {
+        const docs = r.recording.docs && Object.keys(r.recording.docs).length ? r.recording.docs : S.rec?.docs || {};
+        S.rec = { ...r.recording, events: [...(S.rec?.events || []), ...r.recording.events], docs };
+        for (const e of r.recording.events) { apply(e); S.live.since = Math.max(S.live.since, e.seq); }
+      }
+      if (r.job) {
+        S.live.job = r.job;
+        if (r.job.lines.length) { $("log").textContent += r.job.lines.join("\n") + "\n"; S.live.logFrom = r.job.lineCount; const lb = $("logBody"); lb.scrollTop = lb.scrollHeight; }
+      }
+      S.live.pending = r.pendingGate || null;
+      const running = r.job?.running;
+      $("start").disabled = !!running;
+      $("kill").hidden = !running;
+      $("modeNote").textContent = running ? `Running: agenticrig ${lane === "plan" ? "plan" : "run"} ${key}${r.job.dryRun ? " --dry-run" : ""}` : r.recording ? `${key}: ${r.recording.status}${S.live.pending ? `, waiting at gate ${S.live.pending.gate}` : ""}` : `${key}: not started`;
+      if (!running && r.recording) {
+        const st = r.recording.status, finished = ["done", "previewed", "published"].includes(st);
+        $("start").textContent = finished ? `${key} finished (${st})` : `Continue ${key}`;
+        $("start").disabled = finished;
+      }
+      render();
+      S.live.polling = setTimeout(poll, running ? 1000 : 3000);
+    } catch (e) { $("modeNote").textContent = `Console: ${e.message}`; S.live.polling = setTimeout(poll, 4000); }
+  };
+  poll();
+}
+async function startLive() {
+  if (!S.item) return;
+  $("start").disabled = true;
+  try {
+    const r = await api("/api/start", { key: S.item.key, lane: S.item.lane, dryRun: $("dryRun").checked });
+    if (r.error) throw new Error(r.error);
+    $("log").textContent += `$ ${r.args.join(" ")}\n`;
+    $("aLog").click();
+    startPolling(true);
+  } catch (e) { $("startText").textContent = `Could not start: ${e.message}`; $("start").disabled = false; }
+}
+async function decideLive(reject) {
+  const g = S.live.pending?.gate, by = $("approver").value.trim();
+  if (!g) return;
+  if (!by) { $("gateMsg").textContent = "Enter your name or email: approvals carry a person's identity."; $("approver").focus(); return; }
+  $("gateMsg").textContent = reject ? "Rejecting…" : "Approving…";
+  try {
+    const r = await api("/api/approve", { key: S.item.key, gate: g, by, reject, comment: $("gateComment").value });
+    $("log").textContent += (r.output || "") + "\n";
+    if (!r.ok) { $("gateMsg").textContent = r.output || "The harness refused the decision."; return; }
+    $("gateMsg").textContent = ""; $("gateComment").value = "";
+    S.live.pending = null; render();
+    await startLive();
+  } catch (e) { $("gateMsg").textContent = e.message; }
+}
+$("kill").onclick = async () => { if (!S.item) return; const r = await api("/api/kill", { key: S.item.key }).catch((e) => ({ output: e.message })); $("log").textContent += (r.output || "") + "\n"; };
+
+function setMode(m) {
+  if (m === "live" && !CONSOLE) return;
+  stop(); stopPolling();
+  S.mode = m;
+  $("mReplay").setAttribute("aria-pressed", String(m === "replay")); $("mLive").setAttribute("aria-pressed", String(m === "live"));
+  $("liveOpts").hidden = m !== "live";
+  for (const id of ["play", "step", "toGate", "restart", "speed"]) $(id).disabled = m === "live";
+  $("kill").hidden = true;
+  $("modeNote").textContent = m === "live" ? `Live on ${S.info?.repo || "this repo"}: ${S.info?.jira ? "Jira connected" : "no Jira credentials"}, ${S.info?.model ? `model via ${S.info.provider}` : "no model key (use dry run)"}.` : "Plays back recorded runs.";
+  if (S.item) select(S.item.key);
+}
+$("mReplay").onclick = () => setMode("replay");
+$("mLive").onclick = () => setMode("live");
+
+// ---------- markdown ----------
+function inline(s) {
+  let t = esc(s);
+  t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
+  t = t.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return t;
+}
+function md(src) {
+  const lines = String(src || "").replace(/\r/g, "").split("\n");
+  const out = []; let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) { const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue; }
+    const h = l.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { const n = Math.min(3, h[1].length); out.push(`<h${n}>${inline(h[2])}</h${n}>`); i++; continue; }
+    if (/^\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const row = (x) => x.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = row(l); i += 2; const body = [];
+      while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) body.push(row(lines[i++]));
+      out.push(`<div class="scroll"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l); const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*([-*]|\d+\.)\s+/, "")); i++; while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) items[items.length - 1] += " " + lines[i++].trim(); }
+      out.push(`<${ordered ? "ol" : "ul"}>${items.map((x) => `<li>${inline(x)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`); continue;
+    }
+    if (/^>\s?/.test(l)) { const buf = []; while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, "")); out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`); continue; }
+    if (!l.trim()) { i++; continue; }
+    const buf = [l]; i++;
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|\||\s*([-*]|\d+\.)\s+|>)/.test(lines[i])) buf.push(lines[i++]);
+    out.push(`<p>${inline(buf.join(" "))}</p>`);
+  }
+  return out.join("");
+}
+function csv(src) {
+  const rows = String(src || "").trim().split(/\r?\n/).map((l) => { const out = []; let cur = "", q = false; for (let k = 0; k < l.length; k++) { const c = l[k]; if (q) { if (c === '"' && l[k + 1] === '"') { cur += '"'; k++; } else if (c === '"') q = false; else cur += c; } else if (c === '"') q = true; else if (c === ",") { out.push(cur); cur = ""; } else cur += c; } out.push(cur); return out; });
+  if (!rows.length) return "";
+  return `<div class="scroll"><table><thead><tr>${rows[0].map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.slice(1, 300).map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+load();
+}
+</script>
+</body>
+</html>

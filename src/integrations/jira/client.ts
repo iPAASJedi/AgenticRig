@@ -161,6 +161,17 @@ export class JiraClient {
     return r.issues.map((i) => ({ key: i.key, summary: i.fields.summary ?? "", status: i.fields.status?.name ?? "" }));
   }
 
+  /** Issues for the web console's picker: type, labels and parent, no descriptions. */
+  async listIssues(jql: string, maxResults = 100): Promise<{ key: string; summary: string; status: string; issueType: string; labels: string[]; components: string[]; parent?: string }[]> {
+    const r = await this.req<{ issues: { key: string; fields: Record<string, any> }[] }>("POST", "/rest/api/3/search/jql", {
+      jql, maxResults, fields: ["summary", "status", "issuetype", "labels", "components", "parent"],
+    });
+    return r.issues.map((i) => ({
+      key: i.key, summary: i.fields.summary ?? "", status: i.fields.status?.name ?? "", issueType: i.fields.issuetype?.name ?? "Task",
+      labels: i.fields.labels ?? [], components: (i.fields.components ?? []).map((c: { name: string }) => c.name), parent: i.fields.parent?.key,
+    }));
+  }
+
   /** Comments on the issue, newest first from Jira, returned oldest first as plain text. */
   async getComments(key: string, maxResults = 100): Promise<JiraComment[]> {
     const r = await this.req<{ comments: { id: string; created: string; author?: { displayName?: string }; body?: Adf }[] }>(

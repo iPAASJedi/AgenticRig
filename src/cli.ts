@@ -26,6 +26,8 @@ import { promoteLesson, reflect } from "./memory/reflect.js";
 import type { Config } from "./config/schema.js";
 import type { SdkRunnerOptions } from "./agents/runner.js";
 import { resetSandbox } from "./guards/sandbox.js";
+import { exportPage, issueRows, startConsole } from "./ui/server.js";
+import { listRecordings } from "./ui/recordings.js";
 
 /** Sandbox and environment allow-list for live agent sessions, from guardrails in the config. */
 const runnerOptions = (c: Config): SdkRunnerOptions => ({ sandbox: c.guardrails.sandbox, envAllow: c.guardrails.agentEnvAllow });
@@ -55,6 +57,8 @@ Agent memory (off until memory.enabled: true):
   agenticrig lessons list [--repo <path>]
   agenticrig lessons show|approve|reject|retire|renew <ID> --by <name> [--comment "..."]
   agenticrig doctor [--repo <path>] [--config <file>]
+  agenticrig ui [--repo <path>] [--port 4317]     web console: pick an epic or story, run it, approve gates, replay recorded runs
+  agenticrig ui --export <file.html> [--repo <path>]   write a standalone replay page of the repo's recorded runs
   agenticrig pack <pack-name> <command> [args...]  run a CLI command contributed by a vertical pack (e.g. pack hls validate-fhir)
 
 Gates: delivery ${GateId.options.filter((g) => !(PLAN_GATES as string[]).includes(g)).join(", ")}; planning ${PLAN_GATES.join(", ")}
@@ -91,7 +95,7 @@ async function main(): Promise<number> {
       reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
-      memory: { type: "boolean" }, stage: { type: "string" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
+      memory: { type: "boolean" }, stage: { type: "string" }, port: { type: "string" }, export: { type: "string" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
     },
   });
   const [cmd, key, gateArg] = positionals;
@@ -129,6 +133,24 @@ async function main(): Promise<number> {
     const target = key ? join(runDir(repo, key), "KILL") : join(harnessDir(repo), "KILL");
     writeFileSync(target, `killed by ${currentUser(repo)} at ${new Date().toISOString()}\n`);
     console.log(`Kill switch set: ${target}. Delete the file to allow runs again.`);
+    return 0;
+  }
+  if (cmd === "ui") {
+    const lc = await loadConfig(configPath);
+    const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
+    if (values.export) {
+      const recordings = listRecordings(repo);
+      const issues = await issueRows({ repo, lc, jira }, recordings);
+      const out = resolve(values.export);
+      writeFileSync(out, exportPage({ project: lc.config.jira.projectKey, issues, recordings }));
+      console.log(`Wrote ${out}: ${issues.length} work item(s), ${recordings.length} recording(s). It replays only; run agenticrig ui for live runs.`);
+      return 0;
+    }
+    const port = values.port ? Number(values.port) : 4317;
+    if (!Number.isInteger(port) || port < 0 || port > 65535) { console.error("--port must be a number from 0 to 65535."); return 2; }
+    const c = await startConsole({ repo, harnessRoot, lc, port, jira, log: (m) => console.log(m) });
+    console.log(`AgenticRig web console: ${c.url}\nRepository: ${repo}\nJira: ${jira ? "connected" : "no credentials (using .agenticrig/issues and recordings)"}\nListening on loopback only. Press Ctrl-C to stop.`);
+    await new Promise<void>((res) => { const stop = () => { void c.close().then(res); }; process.once("SIGINT", stop); process.once("SIGTERM", stop); });
     return 0;
   }
   if (values.by) values.by = values.by.replace(/[\u201C\u201D\u2018\u2019"'`]/g, "").trim();
