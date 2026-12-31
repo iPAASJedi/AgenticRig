@@ -56,7 +56,7 @@ Every stage is played by a specialist built from three layers:
 
 Prompts define the job, skills carry the expertise, the harness enforces the rules.
 
-| Lane | Stage | Specialist | Core skills | HLS pack adds (plus `phi-handling` everywhere) |
+| Lane | Stage | Specialist | Core skills | Example Pack: HLS pack adds (plus `phi-handling` everywhere) |
 | --- | --- | --- | --- | --- |
 | Plan | requirements | Senior requirements engineer | `requirements-writing` | `hipaa-technical-safeguards`, `hipaa-deidentification`, `fhir-r4-validation` |
 | Plan | epic | Senior product manager | `product-outcomes` | |
@@ -77,12 +77,12 @@ Tests keep the layers in step: a prompt must mention every field its stage retur
 
 | Stage | The agent produces | The harness checks before a person sees it |
 | --- | --- | --- |
-| `requirements` | Functional (FR-n) and non-functional (NFR-n) requirements with rationale, fit criterion, MoSCoW priority and source; assumptions; out of scope; open questions | One "shall" per statement; no vague words (fast, user-friendly, as appropriate, TBD, ...); NFR fit criteria have a number or a named standard; ids unique; every required NFR category covered (config plus packs: the HLS pack adds privacy and compliance) |
+| `requirements` | Functional (FR-n) and non-functional (NFR-n) requirements with rationale, fit criterion, MoSCoW (Must have, Should have, Could have, and Won't have (this time)) priority and source; assumptions; out of scope; open questions | One "shall" per statement; no vague words (fast, user-friendly, as appropriate, TBD, ...); NFR fit criteria have a number or a named standard; ids unique; every required NFR category covered (config plus packs: the HLS pack adds privacy and compliance) |
 | `epic` | Outcome-oriented title, problem, outcome, personas, scope in and out, success metrics with baseline and target, the requirements it carries, risks, dependencies | Every "must" requirement carried; every metric target has a number; scope stated both ways |
-| `stories` | INVEST user stories: named persona, Gherkin acceptance criteria, requirement trace, estimate, priority, dependencies | Named persona, Given/When/Then complete and concrete, estimate on the scale and under the maximum (else split), at most 8 criteria, acyclic dependencies, every must/should requirement and every NFR covered |
+| `stories` | INVEST (Independent, Negotiable, Valuable, Estimable, Small, and Testable) user stories: named persona, Gherkin acceptance criteria, requirement trace, estimate, priority, dependencies | Named persona, Given/When/Then complete and concrete, estimate on the scale and under the maximum (else split), at most 8 criteria, acyclic dependencies, every must/should requirement and every NFR covered |
 
 - **Planning agents only read.** They get `Read`, `Grep` and `Glob` on the repository and the read-only Jira tools. The harness renders `docs/agenticrig/<EPIC>/requirements.md`, `epic.md` and `stories.md` from their checked output.
-- **Every output is also scanned** for secrets and pack patterns (PHI with the HLS pack) before it can reach Jira.
+- **Every output is also scanned** for secrets and pack patterns (example: PHI with the HLS pack) before it can reach Jira.
 - **Gates:** `requirements` at medium and high risk, `epic` at high risk (configurable in `planning.gates`), and `backlog` always, because approving it writes to Jira. Rejecting a gate with a comment sends that stage back with the comment, and everything planned from it becomes stale and needs approval again.
 - **Publishing** after the backlog gate: the epic's description is replaced by the enhanced version with the **original kept at the end** (or posted as a comment with `planning.epicUpdate: comment`), each story is created as a child of the epic, and dependencies become "Blocks" links. Progress is saved after every call, so a failure part-way can be re-run without duplicates. A summary comment with the coverage table goes on the epic.
 - **Traceability:** `.agenticrig/plans/<EPIC>/requirements-trace.csv` maps every requirement to its stories and Jira issues. Each story's acceptance criteria become the delivery spec when it goes through `agenticrig run`, which keeps their ids.
