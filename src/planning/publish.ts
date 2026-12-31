@@ -16,7 +16,7 @@ export function publishPlanPayloads(s: PlanState, cfg: PlanningConfig, projectKe
   if (!r || !e || !st) throw new Error("Plan is incomplete: requirements, epic and stories are all needed before publishing.");
   const reqs = r.requirements;
   const writes: JiraWrite[] = [];
-  const enhanced = markdownToAdf(epicMarkdown(s.epicKey, e, reqs));
+  const enhanced = markdownToAdf(epicMarkdown(s.epicKey, e, reqs, undefined, s.answers));
   if (cfg.epicUpdate === "description") {
     const orig = s.published.originalDescription;
     const description = { ...enhanced, content: [...enhanced.content, ...(orig?.content?.length ? [{ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Original description" }] }, ...orig.content] : [])] };

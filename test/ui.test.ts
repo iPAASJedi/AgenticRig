@@ -114,11 +114,18 @@ test("UI4: the console answers only on localhost, needs its token to act, and ne
     assert.equal(noName.status, 400, "approvals need a person's name");
     const approve = await fetch(base + "/api/approve", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", gate: "spec", by: "reviewer@example.com" }) });
     assert.equal(approve.status, 200);
+    const badAnswer = await fetch(base + "/api/approve", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", gate: "spec", by: "reviewer@example.com", answers: [{ id: "--reject", answer: "x" }] }) });
+    assert.equal(badAnswer.status, 400, "answer ids must be question ids: nothing else reaches the CLI");
+    const withAnswers = await fetch(base + "/api/approve", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", gate: "spec", by: "reviewer@example.com", answers: [{ id: "Qabc123", answer: "Two reviewers" }, { id: "Qdef456", answer: "  " }] }) });
+    assert.equal(withAnswers.status, 200);
     await new Promise((r) => setTimeout(r, 300));
     const over = await fetch(base + "/api/start", { method: "POST", headers: { "x-agenticrig-token": c.token }, body: JSON.stringify({ key: "DEMO-7", lane: "delivery", dryRun: false, startOver: true }) });
     assert.equal(over.status, 202);
     await new Promise((r) => setTimeout(r, 300));
+    mkdirSync(join(repo, ".agenticrig", "runs", "DEMO-7", "gates"), { recursive: true });
+    writeFileSync(join(repo, ".agenticrig", "runs", "DEMO-7", "gates", "spec.json"), JSON.stringify({ status: "pending", request: { issueKey: "DEMO-7", gate: "spec", tier: "high", summary: "s", evidence: [], questions: [{ id: "Qabc123", text: "Two reviewers?", source: "intake" }] } }));
     const live = await (await fetch(`${base}/api/live/DEMO-7?lane=delivery&since=2`)).json();
+    assert.deepEqual(live.pendingGate.questions, [{ id: "Qabc123", text: "Two reviewers?", source: "intake" }], "the Decisions tab gets the gate's open questions");
     assert.equal(live.recording.events[0].seq, 3, "only events after `since`");
     assert.ok(live.job.lines.includes("Result: waiting-gate"));
     const { readFileSync } = await import("node:fs");
@@ -128,7 +135,8 @@ test("UI4: the console answers only on localhost, needs its token to act, and ne
   }
   assert.deepEqual(calls[0], ["run", "DEMO-7", "--dry-run", "--repo", repo], "never --yes: gates still pause in a console dry run");
   assert.deepEqual(calls[1], ["approve", "DEMO-7", "spec", "--by", "reviewer@example.com", "--repo", repo]);
-  assert.deepEqual(calls[2], ["run", "DEMO-7", "--start-over", "--repo", repo], "a mode change goes through --start-over");
+  assert.deepEqual(calls[2], ["approve", "DEMO-7", "spec", "--by", "reviewer@example.com", "--answer", "Qabc123=Two reviewers", "--repo", repo], "blank answers are left out");
+  assert.deepEqual(calls[3], ["run", "DEMO-7", "--start-over", "--repo", repo], "a mode change goes through --start-over");
 });
 
 test("UI5: the console's backlog from Jira carries each story's parent epic", async () => {

@@ -1,3 +1,4 @@
+import type { GateAnswer } from "../gates/answers.js";
 import type { RunMode } from "./mode.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +52,8 @@ export interface RunState {
   filePlan: string[];
   criteria: CriterionCoverage[];
   questions: string[];
+  /** Open questions answered at gates: shown to later stages and recorded in Jira. */
+  answers?: GateAnswer[];
   costUsd: number;
   commit?: string;
   pullRequestUrl?: string;

@@ -28,6 +28,7 @@ import { currentUser, git } from "../util/exec.js";
 import { gatesFor, maxTier, ruleTier } from "./risk.js";
 import { artifactPaths, feedbackPrompt, taskPrompt } from "./prompt.js";
 import { DRY_RUN_GATE_NOTE, archiveDir, modeMismatch, modeOf, recordedMode } from "./mode.js";
+import { answerInputs, answersFeedback, mergeAnswers, openQuestions, recordAnswers, screenAnswers, type GateAnswer, type GateQuestion } from "../gates/answers.js";
 import { ensureHarnessDir, killed, loadState, runDir, saveState, type RunState } from "./state.js";
 import { loadPlan } from "../planning/state.js";
 import { buildDeliveryReport, deliveryReportMarkdown, fmtDuration, readAudit, repoReleases, saveReport, type GuardrailInputs, type Incident, type MemoryFacts } from "../reporting/delivery.js";
@@ -65,6 +66,10 @@ const sha = (p: string) => (existsSync(p) ? createHash("sha256").update(readFile
  * The orchestrator is ordinary code, not an LLM: it owns the order of stages, the gates,
  * retries, budgets and the kill switch. Each stage runs as one scoped agent session.
  */
+/** The answers given with a decision, as lines for the Jira comment. */
+const answersComment = (answers: GateAnswer[]): string[] =>
+  answers.length ? ["Answers to open questions:", ...answers.map((a) => `- ${a.question} Answer: ${a.answer}`)] : [];
+
 export class Orchestrator {
   private readonly cfg;
   private audit!: AuditLog;
@@ -90,23 +95,24 @@ export class Orchestrator {
    * for an approval, the page status in Confluence. The next run continues from it (a rejection is
    * applied by that run, which sends the stage back with the comment).
    */
-  async recordDecision(issueKey: string, gate: GateId, d: { status: "approved" | "rejected"; by: string; at: string; comment?: string }): Promise<void> {
+  async recordDecision(issueKey: string, gate: GateId, d: { status: "approved" | "rejected"; by: string; at: string; comment?: string; answers?: { id: string; answer: string }[] }): Promise<void> {
     const s = loadState(this.d.repo, issueKey);
     if (!s) return;
     this.audit = new AuditLog(join(runDir(this.d.repo, issueKey), "audit.jsonl"));
     this.audit.write({ type: "gate", runId: s.runId, gate, status: d.status, by: d.by, comment: d.comment, via: "approve" });
+    const answered = this.takeAnswers(s, gate, d) ?? [];
     this.remember(s);
     const stage = this.cfg.stages.find((x) => x.gate === gate)?.id ?? gate;
     if (d.status === "approved") {
       s.gates[gate] = { status: "approved", by: d.by, at: d.at };
       s.reason = `Gate "${gate}" approved by ${d.by}. Continue with: agenticrig run ${issueKey}`;
-      await this.comment(issueKey, `Gate "${gate}" approved by ${d.by}. The run continues from ${stage} when it is next started.`);
+      await this.comment(issueKey, [`Gate "${gate}" approved by ${d.by}. The run continues from ${stage} when it is next started.`, ...answersComment(answered)].join("\n"));
       const item = await this.workItem(issueKey);
       if (gate === "spec") await this.publishStory(s, item);
       if (gate === "design") await this.publishDesign(s);
       if (gate === "release") await this.publishDeliveryReport(s, item);
     } else {
-      await this.comment(issueKey, `Gate "${gate}" rejected by ${d.by}: ${d.comment ?? "(no comment)"}. The ${stage} stage will be reworked with this feedback when the run is next started.`);
+      await this.comment(issueKey, [`Gate "${gate}" rejected by ${d.by}: ${d.comment ?? "(no comment)"}. The ${stage} stage will be reworked with this feedback when the run is next started.`, ...answersComment(answered)].join("\n"));
     }
     saveState(this.d.repo, s);
   }
@@ -301,6 +307,7 @@ export class Orchestrator {
     const inputs = [
       { source: `jira:${item.key}`, text: [item.summary, item.description, item.labels.join(" "), item.components.join(" ")].join("\n") },
       ...(item.comments ?? []).map((c) => ({ source: `jira:${item.key}#comment-${c.id}`, text: c.text })),
+      ...answerInputs(s.answers, s.issueKey),
     ];
     const f = screenInputs(inputs, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)]);
     this.audit.write({ type: "input.screened", runId: s.runId, mode: g.inputScreening, sources: inputs.length, hits: f.hits.length, signals: f.signals.length });
@@ -882,8 +889,12 @@ export class Orchestrator {
       s.criteria.length ? `Acceptance criteria: ${s.criteria.map((c) => c.id).join(", ")}` : "",
     ].filter(Boolean).join("\n");
     const evidence = [gate === "spec" ? a.spec : gate === "design" ? a.design : gate === "release" ? a.releaseNotes : "traceability.csv", `.agenticrig/runs/${s.issueKey}/audit.jsonl`];
-    const decision = await this.d.gate.request({ issueKey: s.issueKey, gate, tier: s.tier, summary, evidence, ...(this.d.dryRun ? { dryRun: true } : {}) });
+    const questions = this.gateQuestions(s);
+    const decision = await this.d.gate.request({ issueKey: s.issueKey, gate, tier: s.tier, summary, evidence, ...(this.d.dryRun ? { dryRun: true } : {}), ...(questions.length ? { questions } : {}) });
     this.audit.write({ type: "gate", runId: s.runId, gate, status: decision.status, by: decision.by, comment: decision.comment });
+    const selfApproval = decision.status === "approved" && s.tier === "high" && decision.by === s.requestedBy && decision.by !== "auto-approve (dry run)";
+    const answered = decision.status === "pending" || selfApproval ? [] : this.takeAnswers(s, gate, decision);
+    if (answered === null) return false; // refused by the input guardrail; the gate asks again
 
     if (decision.status === "approved") {
       if (s.tier === "high" && decision.by && decision.by === s.requestedBy && decision.by !== "auto-approve (dry run)") {
@@ -897,7 +908,7 @@ export class Orchestrator {
       }
       s.gates[gate] = { status: "approved", by: decision.by, at: decision.at };
       this.d.log(`  gate ${gate}: approved by ${decision.by}`);
-      await this.comment(s.issueKey, `Gate "${gate}" approved by ${decision.by}.`);
+      await this.comment(s.issueKey, [`Gate "${gate}" approved by ${decision.by}.`, ...answersComment(answered)].join("\n"));
       // The page's status line follows the decision.
       if (gate === "spec") await this.publishStory(s, item);
       if (gate === "design") await this.publishDesign(s);
@@ -906,12 +917,13 @@ export class Orchestrator {
     }
     if (decision.status === "rejected") {
       s.gates[gate] = { status: "rejected", by: decision.by, at: decision.at, comment: decision.comment };
-      s.stages[st.id] = { ...(s.stages[st.id] ?? { attempts: 0, costUsd: 0 }), status: "pending", feedback: decision.comment };
+      const feedback = [decision.comment ?? "", answersFeedback(answered)].filter(Boolean).join("\n\n");
+      s.stages[st.id] = { ...(s.stages[st.id] ?? { attempts: 0, costUsd: 0 }), status: "pending", feedback };
       this.d.gate.reset?.(gate);
       s.status = "changes-requested";
       s.reason = `Gate "${gate}" rejected by ${decision.by}: ${decision.comment ?? ""}`;
       this.d.log(`  gate ${gate}: changes requested. Run again to rework the ${st.id} stage.`);
-      await this.comment(s.issueKey, s.reason);
+      await this.comment(s.issueKey, [s.reason, ...answersComment(answered)].join("\n"));
       return false;
     }
     s.gates[gate] = { status: "pending" };
@@ -920,6 +932,43 @@ export class Orchestrator {
     this.d.log(`  ${s.reason}`);
     await this.comment(s.issueKey, `Waiting for human approval at gate "${gate}" (risk ${s.tier}).\n${summary}`);
     return false;
+  }
+
+  /** Open questions from intake and design that nobody has answered yet. */
+  private gateQuestions(s: RunState, onlyOpen = true): GateQuestion[] {
+    return openQuestions(s.questions.map((q) => (q.startsWith("Design: ") ? { text: q.slice(8), source: "design" } : { text: q, source: "intake" })), onlyOpen ? s.answers : []);
+  }
+
+  /**
+   * Record the answers given with a gate decision: screened like any people-written input, kept on the
+   * run, and shown to every later stage. Returns null when the input guardrail refuses them.
+   */
+  private takeAnswers(s: RunState, gate: GateId, decision: { by?: string; at?: string; answers?: { id: string; answer: string }[] }): GateAnswer[] | null {
+    // Match against every question raised, answered or not: `approve` may already have recorded these.
+    const given = recordAnswers(this.gateQuestions(s, false), decision.answers, gate, decision.by ?? "", decision.at ?? new Date().toISOString());
+    const fresh = given.filter((a) => !s.answers?.some((x) => x.id === a.id && x.answer === a.answer && x.gate === a.gate));
+    if (!fresh.length) return given;
+    const g = this.cfg.guardrails;
+    const scr = screenAnswers(fresh, s.issueKey, [SECRET_SENSOR, ...this.lc.packs.flatMap((p) => p.patternSensors)], g.inputScreening);
+    if (scr.signals.length) {
+      this.audit.write({ type: "input.injection-signals", runId: s.runId, signals: scr.signals });
+      const reason = `input contains instruction-like text (${describeSignals(scr.signals)}); every gate applies`;
+      if (g.raiseRiskOnInjectionSignals && !s.tierReasons.includes(reason)) { s.tier = "high"; s.tierReasons.push(reason); this.d.log(`  WARNING: ${reason}`); }
+    }
+    if (scr.warning) this.d.log(`  WARNING: possible sensitive data in the answers (${scr.warning}).`);
+    if (scr.blocked) {
+      this.audit.write({ type: "gate.answers-refused", runId: s.runId, gate, by: decision.by, hits: scr.blocked });
+      this.d.gate.reset?.(gate);
+      s.gates[gate] = { status: "pending" };
+      s.status = "waiting-gate";
+      s.reason = `The answers at gate "${gate}" may contain sensitive data (${scr.blocked}). Nothing was recorded and no model has seen them. Decide again with synthetic values: agenticrig approve ${s.issueKey} ${gate} --by <name>`;
+      this.d.log(`  BLOCKED: ${s.reason}`);
+      return null;
+    }
+    s.answers = mergeAnswers(s.answers, fresh);
+    this.audit.write({ type: "gate.answers", runId: s.runId, gate, by: decision.by, answered: fresh.map((a) => ({ id: a.id, chars: a.answer.length })) });
+    this.d.log(`  gate ${gate}: ${fresh.length} open question(s) answered by ${decision.by}; later stages use the answers`);
+    return given;
   }
 
   private async escalate(s: RunState, stage: StageId): Promise<RunState> {

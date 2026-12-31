@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { harnessDir, loadState, runDir } from "../orchestrator/state.js";
 import { loadPlan, planDir, planDocs } from "../planning/state.js";
 import { recordedMode, type RunMode } from "../orchestrator/mode.js";
+import { openQuestions, type GateAnswer, type GateQuestion } from "../gates/answers.js";
 
 /**
  * Recordings for the web console's replay: what a plan or a delivery run did, rebuilt from the
@@ -52,6 +53,9 @@ export interface Recording {
   source: "recorded" | "dry-run" | "scripted";
   /** The mode the plan or run started in; the console continues in it. */
   mode?: RunMode;
+  /** Open questions the agents raised (stable ids), and the answers people gave at gates. */
+  questions?: GateQuestion[];
+  answers?: GateAnswer[];
   note?: string;
   title?: string;
   tier: string;
@@ -130,6 +134,10 @@ export function normalizeEvents(lines: string[], repoNow: string): RecEvent[] {
       }
       case "gate":
         out.push({ ...base, k: "gate", gate: e.gate, status: e.status, by: e.by, comment: e.comment, text: e.status === "pending" ? `Gate ${e.gate}: waiting for a person` : `Gate ${e.gate}: ${e.status}${e.by ? ` by ${e.by}` : ""}` }); break;
+      case "gate.answers":
+        out.push({ ...base, k: "answers", gate: e.gate, by: e.by, text: `Gate ${e.gate}: ${(e.answered ?? []).length} open question(s) answered by ${e.by}` }); break;
+      case "gate.answers-refused":
+        out.push({ ...base, k: "deny", gate: e.gate, by: e.by, tool: "answers", target: e.gate, reason: `Answers refused by the input guardrail: ${e.hits}`, text: `Gate ${e.gate}: answers refused by the input guardrail` }); break;
       case "run.rework":
         out.push({ ...base, k: "rework", stage: e.from, by: e.by, reason: String(e.reason ?? ""), text: `Rework from ${e.from} requested by ${e.by}` }); break;
       case "stage.after-failed": {
@@ -190,6 +198,7 @@ export function deliveryRecording(repo: string, key: string): Recording | null {
     id: `${key}:delivery`, key, lane: "delivery", source: mode === "dry-run" ? "dry-run" : "recorded", mode,
     tier: s.tier, tierReasons: s.tierReasons, requestedBy: s.requestedBy, startedAt: s.startedAt, updatedAt: s.updatedAt, status: s.status, costUsd: s.costUsd,
     stages: stages(s.stages, repo), gates: (s.gates ?? {}) as Recording["gates"],
+    questions: openQuestions((s.questions ?? []).map((q) => (q.startsWith("Design: ") ? { text: q.slice(8), source: "design" } : { text: q, source: "intake" }))), answers: s.answers ?? [],
     docs: {
       intake: pick([`specs/${key}.md`]),
       discovery: pick([`docs/agenticrig/${key}/discovery.md`]),
@@ -218,6 +227,7 @@ export function planRecording(repo: string, key: string): Recording | null {
     id: `${key}:plan`, key, lane: "plan", source: scripted ? "scripted" : recordedMode(p, join(dir, "audit.jsonl")) === "dry-run" ? "dry-run" : "recorded", mode: recordedMode(p, join(dir, "audit.jsonl")),
     title: p.outputs.epic?.title, tier: p.tier, tierReasons: p.tierReasons, requestedBy: p.requestedBy, startedAt: p.startedAt, updatedAt: p.updatedAt, status: p.status, costUsd: p.costUsd,
     stages: stages(p.stages, repo), gates: (p.gates ?? {}) as Recording["gates"],
+    questions: openQuestions((p.outputs.requirements?.questions ?? []).map((text) => ({ text, source: "requirements" }))), answers: p.answers ?? [],
     docs: { requirements: one(d.requirements), epic: one(d.epic), stories: { ...one(d.stories), ...one(`.agenticrig/plans/${key}/requirements-trace.csv`) } },
     facts: {
       requirements: p.outputs.requirements?.requirements.length ?? 0, stories: p.outputs.stories?.stories.length ?? 0,

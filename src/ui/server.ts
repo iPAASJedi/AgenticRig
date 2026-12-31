@@ -10,6 +10,7 @@ import type { JiraClient, WorkItem } from "../integrations/jira/client.js";
 import { ensureHarnessDir, harnessDir, runDir } from "../orchestrator/state.js";
 import { gatesFor, ruleTier } from "../orchestrator/risk.js";
 import { PLAN_GATES, planDir } from "../planning/state.js";
+import { MAX_ANSWERS, MAX_ANSWER_CHARS, isQuestionId } from "../gates/answers.js";
 import { deliveryRecording, isIssueKey, listRecordings, planRecording, recordingSummary, type Lane, type Recording } from "./recordings.js";
 
 /**
@@ -86,13 +87,13 @@ export function exportPage(data: { project?: string; issues: IssueRow[]; recordi
 }
 
 /** The pending gate request for a plan or run, if any (summary and evidence only). */
-function pendingGate(repo: string, key: string, lane: Lane): { gate: string; summary?: string; evidence?: string[]; tier?: string; dryRun?: boolean } | undefined {
+function pendingGate(repo: string, key: string, lane: Lane): { gate: string; summary?: string; evidence?: string[]; tier?: string; dryRun?: boolean; questions?: { id: string; text: string; source: string }[] } | undefined {
   const dir = join(lane === "plan" ? planDir(repo, key) : runDir(repo, key), "gates");
   if (!existsSync(dir)) return undefined;
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
     try {
       const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
-      if (d.status === "pending" && d.request) return { gate: basename(f, ".json"), summary: String(d.request.summary ?? "").slice(0, 3000), evidence: (d.request.evidence ?? []).slice(0, 20), tier: d.request.tier, dryRun: d.request.dryRun === true };
+      if (d.status === "pending" && d.request) return { gate: basename(f, ".json"), summary: String(d.request.summary ?? "").slice(0, 3000), evidence: (d.request.evidence ?? []).slice(0, 20), tier: d.request.tier, dryRun: d.request.dryRun === true, questions: (d.request.questions ?? []).slice(0, MAX_ANSWERS).map((q: { id: string; text: string; source: string }) => ({ id: String(q.id), text: String(q.text).slice(0, 1000), source: String(q.source) })) };
     } catch { /* ignore */ }
   }
   return undefined;
@@ -227,7 +228,16 @@ export async function startConsole(o: ConsoleOptions): Promise<{ url: string; po
         const key = b.key, gate = String(b.gate ?? ""), by = String(b.by ?? "").trim().slice(0, 120), comment = String(b.comment ?? "").slice(0, 2000);
         if (!isIssueKey(key) || !/^[a-z]+$/.test(gate)) return send(res, 400, { error: "Give an issue key and a gate." });
         if (!by) return send(res, 400, { error: "Approvals carry a person's identity: give a name or email." });
-        const args = ["approve", key, gate, "--by", by, ...(b.reject === true ? ["--reject", "--comment", comment || "Rejected in the web console."] : comment ? ["--comment", comment] : [])];
+        const given = Array.isArray(b.answers) ? (b.answers as unknown[]).slice(0, MAX_ANSWERS) : [];
+        const answers: string[] = [];
+        for (const a of given) {
+          const { id, answer } = (a ?? {}) as { id?: unknown; answer?: unknown };
+          const text = typeof answer === "string" ? answer.trim() : "";
+          if (!text) continue;
+          if (!isQuestionId(id) || text.length > MAX_ANSWER_CHARS) return send(res, 400, { error: "Answers need a question id from the gate and at most 2,000 characters each." });
+          answers.push("--answer", `${id}=${text}`);
+        }
+        const args = ["approve", key, gate, "--by", by, ...(b.reject === true ? ["--reject", "--comment", comment || "Rejected in the web console."] : comment ? ["--comment", comment] : []), ...answers];
         const r = await runCliOnce(args);
         return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, output: r.output });
       }

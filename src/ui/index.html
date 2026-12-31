@@ -246,14 +246,21 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
 .controls select{width:100%}
 #progress{flex:1 1 100%;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
 #progress i{display:block;height:100%;width:0;background:var(--teal2)}
-#gateCard{position:fixed;right:16px;bottom:16px;z-index:5;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;border:2px solid var(--orange);border-radius:14px;padding:14px;background:var(--card);box-shadow:0 12px 32px rgba(0,0,0,.25)}
-#gateCard h3{font-size:22px;margin-bottom:6px;padding-right:56px}
-#gHide{position:absolute;top:10px;right:10px;min-height:36px;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:0 10px;font-size:14px}
+#gateCard{border:2px solid var(--orange);border-radius:12px;padding:12px;margin-bottom:12px;background:color-mix(in srgb,var(--orange) 7%,var(--card))}
+#decBody h4{font:700 16px Cambria,Georgia,serif;margin:14px 0 6px}
+#gateCard h4{margin-top:0;font-size:20px}
 #gateCard p{margin:4px 0}
 #gateCard .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 #gateCard .btns button{min-height:44px;border-radius:10px;padding:0 18px;border:0;font-weight:700}
-.approve{background:var(--green);color:#fff}
-.reject{background:var(--card);color:var(--orange);border:2px solid var(--orange)!important}
+.q{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:var(--card)}
+.q .qt{display:block;font-size:15px;margin:0 0 4px}
+.q .qid{display:block;margin-bottom:6px}
+.q .qid{font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--mute)}
+.q textarea{min-height:60px}
+.q .ans{font-size:15px;margin:4px 0 0;padding:6px 8px;border-left:3px solid var(--green);background:var(--panel)}
+.hist{border-bottom:1px solid var(--line);padding:8px 0;font-size:15px}
+.hist b{font-weight:700}
+.badge{display:inline-block;min-width:20px;padding:1px 6px;border-radius:999px;background:var(--orange);color:#fff;font-size:13px;font-weight:700;margin-left:4px}
 #gateSummary{white-space:pre-wrap;font-size:14px;max-height:160px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
 .split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px}
 @media(max-width:1100px){.split{grid-template-columns:minmax(0,1fr)}}
@@ -291,24 +298,7 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
 </style>
 
 
-<div id="gateCard" hidden>
-  <button id="gHide" aria-label="Hide the gate card">Hide</button>
-  <h3 id="gateTitle">Gate</h3>
-  <p id="gateDry" hidden></p>
-  <p id="gateWhy"></p>
-  <div id="gateSummary" hidden></div>
-  <div id="gateLive" hidden>
-    <label class="f" for="approver">Your name or email (recorded on the decision)</label>
-    <input type="text" id="approver" autocomplete="email">
-    <label class="f" for="gateComment">Comment (sent back to the agent if you reject)</label>
-    <textarea id="gateComment" rows="2"></textarea>
-  </div>
-  <div class="btns">
-    <button class="approve" id="gApprove">Approve</button>
-    <button class="reject" id="gReject">Reject</button>
-  </div>
-  <p id="gateMsg" class="empty"></p>
-</div>
+
 
 <div class="split">
   <div class="pane">
@@ -316,9 +306,35 @@ select,input[type=text],textarea{width:100%;min-height:44px;border:1px solid var
     <div class="ptabs" role="group" aria-label="Activity view">
       <button id="aFeed" aria-pressed="true">Audit trail</button>
       <button id="aLog" aria-pressed="false">Console</button>
+      <button id="aDec" aria-pressed="false">Decisions <span id="decBadge" class="badge" hidden>1</span></button>
     </div>
     <div class="pbody" id="feedBody"><ul id="feed"></ul></div>
     <div class="pbody" id="logBody" hidden><pre id="log"></pre></div>
+    <div class="pbody" id="decBody" hidden>
+      <div id="gateCard" hidden>
+        <h4 id="gateTitle">Gate</h4>
+        <p id="gateDry" hidden></p>
+        <p id="gateWhy"></p>
+        <div id="gateSummary" hidden></div>
+        <div id="gateQs"></div>
+        <div id="gateLive" hidden>
+          <label class="f" for="approver">Your name or email (recorded on the decision)</label>
+          <input type="text" id="approver" autocomplete="email">
+          <label class="f" for="gateComment">Comment (sent back to the agent if you send it back)</label>
+          <textarea id="gateComment" rows="2"></textarea>
+        </div>
+        <div class="btns">
+          <button class="approve" id="gApprove">Approve</button>
+          <button class="reject" id="gReject">Send back</button>
+        </div>
+        <p id="gateMsg" class="empty"></p>
+      </div>
+      <p id="decNone" class="empty">No gate is waiting for a decision.</p>
+      <h4>Open questions</h4>
+      <div id="openQs"><p class="empty">None yet.</p></div>
+      <h4>Decisions so far</h4>
+      <div id="decHistory"><p class="empty">None yet.</p></div>
+    </div>
   </div>
   <div class="pane">
     <h3 id="stageTitle">Stage</h3>
@@ -492,7 +508,7 @@ function honest() {
 // ---------- view model ----------
 function resetView(lane, tier, gates) {
   const L = LANES[lane];
-  S.view = { lane, tier, gates: new Set(gates || []), stages: Object.fromEntries(L.stages.map(([id]) => [id, { s: "pending", attempts: 0, checks: [], denials: [], tools: 0, skills: new Set() }])), gateState: {}, current: null, attempts: 0, pass: 0, fail: 0, blocks: 0, decisions: 0, audit: 0, feed: [], outputs: { jira: 0, conf: 0, pr: 0 }, pendingGate: null, rework: null, cost: 0 };
+  S.view = { lane, tier, gates: new Set(gates || []), stages: Object.fromEntries(L.stages.map(([id]) => [id, { s: "pending", attempts: 0, checks: [], denials: [], tools: 0, skills: new Set() }])), gateState: {}, current: null, attempts: 0, pass: 0, fail: 0, blocks: 0, decisions: 0, audit: 0, feed: [], outputs: { jira: 0, conf: 0, pr: 0 }, pendingGate: null, rework: null, cost: 0, decisionLog: [], decided: new Set() };
   S.sel = L.stages[0][0];
   $("laneLabel").textContent = L.label;
   const rc = $("riskChip");
@@ -547,7 +563,7 @@ function apply(e) {
     case "gate": {
       V.gateState[e.gate] = e.status;
       flash("gates", e.status === "pending" ? "hot" : "on");
-      if (e.status === "pending") V.pendingGate = e.gate; else { V.decisions++; if (V.pendingGate === e.gate) V.pendingGate = null; }
+      if (e.status === "pending") V.pendingGate = e.gate; else { V.decisions++; if (V.pendingGate === e.gate) V.pendingGate = null; V.decisionLog.push({ gate: e.gate, status: e.status, by: e.by, at: e.at, comment: e.comment }); V.decided.add(e.gate); }
       if (e.status === "rejected" && e.gate) { const s = Object.entries(LANES[V.lane].gateAfter).find(([, g]) => g === e.gate)?.[0]; if (s && V.stages[s]) V.stages[s].s = "retry"; }
       feed("gt", "◆", e.text + (e.comment ? `: "${e.comment}"` : "")); break;
     }
@@ -559,6 +575,7 @@ function apply(e) {
       V.rework = e;
       feed("gt", "↺", `${e.text}: ${e.reason}`); break;
     }
+    case "answers": flash("gates", "on"); feed("gt", "◆", e.text); break;
     case "after-failed": flash("opr", "bad"); feed("fail", "!", e.text); break;
     case "jira": V.outputs.jira++; flash("ojira", "on"); flash("jira"); feed("", "→", e.text); break;
     case "confluence": V.outputs.conf++; flash("oconf", "on"); feed("", "→", e.text); break;
@@ -659,30 +676,75 @@ function renderStage() {
 }
 $("stageBody").addEventListener("click", (e) => { const b = e.target.closest("[data-doc]"); if (b) { S.docSel[S.sel] = b.dataset.doc; renderStage(); } });
 for (const [b, t] of [["sOut", "out"], ["sChecks", "checks"], ["sEvidence", "evidence"]]) $(b).onclick = () => { S.stageTab = t; for (const x of ["sOut", "sChecks", "sEvidence"]) $(x).setAttribute("aria-pressed", String(x === b)); renderStage(); };
-$("aFeed").onclick = () => { $("aFeed").setAttribute("aria-pressed", "true"); $("aLog").setAttribute("aria-pressed", "false"); $("feedBody").hidden = false; $("logBody").hidden = true; };
-$("aLog").onclick = () => { $("aLog").setAttribute("aria-pressed", "true"); $("aFeed").setAttribute("aria-pressed", "false"); $("feedBody").hidden = true; $("logBody").hidden = false; };
+function showActivity(which) {
+  for (const [b, body] of [["aFeed", "feedBody"], ["aLog", "logBody"], ["aDec", "decBody"]]) { $(b).setAttribute("aria-pressed", String(b === which)); $(body).hidden = b !== which; }
+  S.activity = which;
+}
+$("aFeed").onclick = () => showActivity("aFeed");
+$("aLog").onclick = () => showActivity("aLog");
+$("aDec").onclick = () => showActivity("aDec");
 
+const GATE_WHY = { spec: "A person checks the spec and its acceptance criteria before any design or code.", design: "A person checks the design, its file plan and ADRs before tests and code are written.", merge: "A person approves the merge.", release: "A person approves the release.", requirements: "A person checks the requirements before the epic is rewritten.", epic: "A person checks the enhanced epic before it is split into stories.", backlog: "Nothing reaches Jira until a person approves the backlog." };
+const fmtWhen = (at) => { const d = new Date(at); return isNaN(d) ? "" : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
+// Answers people gave, as far as the run has got (in a replay, only gates already decided).
+function answersSoFar() {
+  const all = S.rec?.answers || [];
+  return S.mode === "live" ? all : all.filter((a) => S.view.decided?.has(a.gate));
+}
+function questionsNow() {
+  const qs = S.rec?.questions || [];
+  const raisedBy = { requirements: "requirements", intake: "intake", design: "design" };
+  return qs.filter((q) => S.mode === "live" || ["passed", "retry"].includes(S.view.stages?.[raisedBy[q.source]]?.s) || S.view.decided?.size);
+}
 function renderGate() {
   const V = S.view, card = $("gateCard");
   const g = S.mode === "live" ? S.live.pending?.gate : V.pendingGate;
-  if (!g || S.hiddenGate === `${S.item?.key}:${g}:${S.i}`) { card.hidden = true; return; }
-  card.hidden = false;
-  const who = S.rec?.requestedBy || S.live.job?.requestedBy || "";
+  const pendKey = g ? `${S.item?.key}:${g}` : "";
+  // A gate that starts waiting brings the Decisions tab forward once; the badge stays until it is decided.
+  if (pendKey && S.lastPending !== pendKey) { S.lastPending = pendKey; showActivity("aDec"); }
+  if (!pendKey) S.lastPending = "";
+  $("decBadge").hidden = !g;
+  $("decNone").hidden = !!g;
+  card.hidden = !g;
+  // Open questions and the decision history.
+  const ans = answersSoFar(), answered = new Set(ans.map((a) => a.id));
+  const open = questionsNow().filter((q) => !answered.has(q.id));
+  $("openQs").innerHTML = open.length ? open.map((q) => `<div class="q"><p class="qt">${esc(q.text)}</p><span class="qid">${esc(q.id)} · raised by ${esc(q.source)}</span></div>`).join("") : `<p class="empty">${(S.rec?.questions || []).length ? "All answered." : "None raised."}</p>`;
+  const hist = (V.decisionLog || []);
+  $("decHistory").innerHTML = hist.length ? hist.map((d) => {
+    const as = ans.filter((a) => a.gate === d.gate);
+    return `<div class="hist"><b>Gate ${esc(d.gate)}: ${esc(d.status)}</b> by ${esc(d.by || "")} ${d.at ? `<span class="qid">${esc(fmtWhen(d.at))}</span>` : ""}${d.comment ? `<br>“${esc(d.comment)}”` : ""}${as.map((a) => `<div class="q"><p class="qt">${esc(a.question)}</p><p class="ans">${esc(a.answer)}</p></div>`).join("")}</div>`;
+  }).join("") : `<p class="empty">None yet.</p>`;
+  if (!g) { S.gateForm = ""; return; }
+  const who = S.rec?.requestedBy || "";
   $("gateTitle").textContent = `Gate: ${g}`;
   const dryGate = S.mode === "live" ? (S.live.pending?.dryRun || S.rec?.mode === "dry-run") : S.rec?.source === "dry-run";
   const scripted = S.mode === "replay" && S.rec?.source === "scripted";
   $("gateDry").hidden = !dryGate && !scripted;
   $("gateDry").textContent = dryGate ? "Dry run: you are approving placeholder content from the offline agent, not real agent output. A live run will not build on it." : scripted ? "Scripted demo: the agents' answers were written for this demo. The checks and this gate are the harness's own." : "";
   const sep = V.tier === "high" ? ` High risk: ${who ? `${who} started this run and` : "whoever started this run"} cannot approve it.` : "";
-  $("gateWhy").textContent = `${{ spec: "A person checks the spec and its acceptance criteria before any design or code.", design: "A person checks the design, its file plan and ADRs before tests and code are written.", merge: "A person approves the merge.", release: "A person approves the release.", requirements: "A person checks the requirements before the epic is rewritten.", epic: "A person checks the enhanced epic before it is split into stories.", backlog: "Nothing reaches Jira until a person approves the backlog." }[g] || "A person decides."}${sep}`;
+  $("gateWhy").textContent = `${GATE_WHY[g] || "A person decides."}${sep}`;
   if (S.mode === "live") {
-    $("gateLive").hidden = false;
     const p = S.live.pending;
+    $("gateLive").hidden = false;
     $("gateSummary").hidden = !p?.summary; $("gateSummary").textContent = p?.summary ? `${p.summary}${p.evidence?.length ? `\n\nEvidence:\n- ${p.evidence.join("\n- ")}` : ""}` : "";
+    const qs = p?.questions || [];
+    const formKey = `${pendKey}:${qs.map((q) => q.id).join(",")}`;
+    // Rebuild the answer boxes only when the gate or its questions change, so typing is never lost.
+    if (S.gateForm !== formKey) {
+      S.gateForm = formKey;
+      $("gateQs").innerHTML = qs.length ? `<p><b>Open questions.</b> Answer any you can: approving records them as decisions that the next stages, the documents and Jira use; sending back asks the stage to rework its output to match them.</p>` + qs.map((q, i) => `<div class="q"><label class="qt" for="ans-${esc(q.id)}">${i + 1}. ${esc(q.text)}</label><span class="qid">${esc(q.id)} · raised by ${esc(q.source)}</span><textarea id="ans-${esc(q.id)}" data-q="${esc(q.id)}" rows="2" maxlength="2000" placeholder="Your answer (optional)"></textarea></div>`).join("") : "";
+    }
     $("gApprove").hidden = false; $("gApprove").textContent = "Approve and continue"; $("gReject").hidden = false;
   } else {
     $("gateLive").hidden = true; $("gateSummary").hidden = true;
     const next = S.rec?.events.slice(S.i).find((e) => e.k === "gate" && e.gate === g && e.status !== "pending");
+    const recorded = (S.rec?.answers || []).filter((a) => a.gate === g);
+    const formKey = `${pendKey}:replay:${S.i}`;
+    if (S.gateForm !== formKey) {
+      S.gateForm = formKey;
+      $("gateQs").innerHTML = recorded.length ? `<p><b>Answers recorded at this gate</b></p>` + recorded.map((a) => `<div class="q"><p class="qt">${esc(a.question)}</p><p class="ans">${esc(a.answer)}</p></div>`).join("") : "";
+    }
     $("gApprove").hidden = !next;
     $("gApprove").textContent = next ? `Approve (recorded: ${next.status} by ${next.by})` : "Approve";
     $("gReject").hidden = true;
@@ -731,7 +793,6 @@ $("gApprove").onclick = () => {
   else decideLive(false);
 };
 $("gReject").onclick = () => { if (S.mode === "live") decideLive(true); };
-$("gHide").onclick = () => { S.hiddenGate = `${S.item?.key}:${S.mode === "live" ? S.live.pending?.gate : S.view.pendingGate}:${S.i}`; renderGate(); };
 
 // ---------- live ----------
 function stopPolling() { clearTimeout(S.live.polling); S.live.polling = null; }
@@ -791,7 +852,7 @@ async function startLive() {
     S.live.startOver = false;
     if (r.error) throw new Error(r.error);
     $("log").textContent += `$ ${r.args.join(" ")}\n`;
-    $("aLog").click();
+    showActivity("aLog");
     startPolling(true);
   } catch (e) { $("startText").textContent = `Could not start: ${e.message}`; $("start").disabled = false; }
 }
@@ -799,12 +860,14 @@ async function decideLive(reject) {
   const g = S.live.pending?.gate, by = $("approver").value.trim();
   if (!g) return;
   if (!by) { $("gateMsg").textContent = "Enter your name or email: approvals carry a person's identity."; $("approver").focus(); return; }
-  $("gateMsg").textContent = reject ? "Rejecting…" : "Approving…";
+  $("gateMsg").textContent = reject ? "Sending back…" : "Approving…";
   try {
-    const r = await api("/api/approve", { key: S.item.key, gate: g, by, reject, comment: $("gateComment").value });
+    const answers = [...document.querySelectorAll("#gateQs textarea[data-q]")].map((t) => ({ id: t.dataset.q, answer: t.value.trim() })).filter((a) => a.answer);
+    if (reject && !$("gateComment").value.trim() && !answers.length) { $("gateMsg").textContent = "Say what should change (a comment or answers) before sending it back."; $("gateComment").focus(); return; }
+    const r = await api("/api/approve", { key: S.item.key, gate: g, by, reject, comment: $("gateComment").value, answers });
     $("log").textContent += (r.output || "") + "\n";
     if (!r.ok) { $("gateMsg").textContent = r.output || "The harness refused the decision."; return; }
-    $("gateMsg").textContent = ""; $("gateComment").value = "";
+    $("gateMsg").textContent = ""; $("gateComment").value = ""; S.gateForm = "";
     S.live.pending = null; render();
     await startLive();
   } catch (e) { $("gateMsg").textContent = e.message; }

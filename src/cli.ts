@@ -27,6 +27,7 @@ import type { Config } from "./config/schema.js";
 import type { SdkRunnerOptions } from "./agents/runner.js";
 import { resetSandbox } from "./guards/sandbox.js";
 import { ModeMismatchError, recordedMode } from "./orchestrator/mode.js";
+import { parseAnswerArgs, recordAnswers, screenAnswers } from "./gates/answers.js";
 import { exportPage, issueRows, startConsole } from "./ui/server.js";
 import { listRecordings } from "./ui/recordings.js";
 
@@ -97,7 +98,7 @@ async function main(): Promise<number> {
       reject: { type: "boolean" }, brief: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, interactive: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       server: { type: "string" }, jar: { type: "string" }, profile: { type: "string" }, ig: { type: "string", multiple: true }, json: { type: "boolean" },
-      memory: { type: "boolean" }, stage: { type: "string" }, port: { type: "string" }, export: { type: "string" }, "start-over": { type: "boolean" }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
+      memory: { type: "boolean" }, stage: { type: "string" }, port: { type: "string" }, export: { type: "string" }, "start-over": { type: "boolean" }, answer: { type: "string", multiple: true }, signature: { type: "string" }, run: { type: "string" }, lesson: { type: "string" }, "refresh-memory": { type: "boolean" },
     },
   });
   const [cmd, key, gateArg] = positionals;
@@ -201,7 +202,22 @@ async function main(): Promise<number> {
     }
     const evidenceDir = isPlan ? planDir(repo, key) : runDir(repo, key);
     const dry = recordedMode(s, join(evidenceDir, "audit.jsonl")) === "dry-run";
-    FileGate.decide(evidenceDir, gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment });
+    // Answers to the gate's open questions: --answer <id>=<text>, ids from the gate request.
+    let answers: { id: string; answer: string }[] = [];
+    if (values.answer?.length) {
+      try { answers = parseAnswerArgs(values.answer); } catch (e) { console.error(e instanceof Error ? e.message : String(e)); return 2; }
+      const asked = FileGate.pendingRequest(evidenceDir, gate)?.questions ?? [];
+      const unknown = answers.filter((a) => !asked.some((q) => q.id === a.id)).map((a) => a.id);
+      if (unknown.length) {
+        console.error(`No open question ${unknown.join(", ")} at gate ${gate}.${asked.length ? ` Open questions:\n${asked.map((q) => `  ${q.id} ${q.text}`).join("\n")}` : " This gate has no open questions."}`);
+        return 2;
+      }
+      const lcA = await loadConfig(configPath);
+      const scr = screenAnswers(recordAnswers(asked, answers, gate, values.by, new Date().toISOString()), key, [SECRET_SENSOR, ...lcA.packs.flatMap((p) => p.patternSensors)], lcA.config.guardrails.inputScreening);
+      if (scr.blocked) { console.error(`Not recorded: the answers may contain sensitive data (${scr.blocked}). Use synthetic values.`); return 3; }
+    }
+    FileGate.decide(evidenceDir, gate, { status: values.reject ? "rejected" : "approved", by: values.by, comment: values.comment, ...(answers.length ? { answers } : {}) });
+    if (answers.length) console.log(`${answers.length} open question(s) answered. ${values.reject ? "The stage reworks its output to agree with them." : "Later stages, the documents and Jira use the answers."}`);
     if (dry) console.log(`Note: ${key} is a dry run. This decision is on the offline agent's placeholder content, not real output; it is not recorded in Jira or Confluence, and a live run will not build on it.`);
     if (!isPlan && s && !dry) {
       // Show the decision in Jira and Confluence now, not only when the run is next started.
@@ -210,7 +226,7 @@ async function main(): Promise<number> {
         const jira = process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN ? JiraClient.fromEnv(lc.config.jira.baseUrl) : undefined;
         const confluence = jira && lc.config.confluence?.enabled ? ConfluenceClient.fromEnv(lc.config.confluence.baseUrl ?? lc.config.jira.baseUrl) : undefined;
         const orch = new Orchestrator(lc, { runner: new DryRunRunner(key), gate: new FileGate(runDir(repo, key)), jira, confluence, repo, dryRun: !jira, log: (m) => console.log(m) });
-        await orch.recordDecision(key, gate, { status: values.reject ? "rejected" : "approved", by: values.by, at: new Date().toISOString(), comment: values.comment });
+        await orch.recordDecision(key, gate, { status: values.reject ? "rejected" : "approved", by: values.by, at: new Date().toISOString(), comment: values.comment, ...(answers.length ? { answers } : {}) });
         if (jira) console.log(`Recorded on ${key} in Jira${confluence ? " and Confluence" : ""}.`);
       } catch (e) {
         console.log(`Decision saved; Jira and Confluence will show it when the run continues (${e instanceof Error ? e.message : e}).`);

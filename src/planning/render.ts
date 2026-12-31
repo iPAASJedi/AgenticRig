@@ -1,4 +1,5 @@
 import { coverage } from "./quality.js";
+import { decisionsMarkdown, questionId, type GateAnswer } from "../gates/answers.js";
 import type { EpicOutput, Requirement, RequirementsOutput, Story, StoriesOutput } from "./types.js";
 
 /** Documents the harness writes from checked planning output. Deterministic: same input, same text. */
@@ -7,7 +8,9 @@ const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 const list = (xs: string[], none = "None.") => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : none);
 const prio = (p: string) => p.charAt(0).toUpperCase() + p.slice(1);
 
-export function requirementsMarkdown(key: string, title: string, r: RequirementsOutput): string {
+export function requirementsMarkdown(key: string, title: string, r: RequirementsOutput, answers: GateAnswer[] = []): string {
+  const answered = new Set(answers.map((a) => a.id));
+  const open = r.questions.filter((q) => !answered.has(questionId(q)));
   const fr = r.requirements.filter((x) => x.type === "functional");
   const nfr = r.requirements.filter((x) => x.type === "non-functional");
   const table = (xs: Requirement[], cat: string) => [
@@ -22,11 +25,12 @@ export function requirementsMarkdown(key: string, title: string, r: Requirements
     "## Rationale", "", ...r.requirements.map((x) => `- **${x.id}**: ${x.rationale}`), "",
     "## Assumptions", "", list(r.assumptions), "",
     "## Out of scope", "", list(r.outOfScope), "",
-    "## Open questions", "", list(r.questions), "",
+    "## Open questions", "", list(open), "",
+    ...decisionsMarkdown(answers),
   ].join("\n");
 }
 
-export function epicMarkdown(key: string, e: EpicOutput, reqs: Requirement[], original?: string): string {
+export function epicMarkdown(key: string, e: EpicOutput, reqs: Requirement[], original?: string, answers: GateAnswer[] = []): string {
   const byId = new Map(reqs.map((r) => [r.id, r]));
   return [
     `# ${e.title}`, "",
@@ -40,6 +44,7 @@ export function epicMarkdown(key: string, e: EpicOutput, reqs: Requirement[], or
     ...e.successMetrics.map((m) => `| ${esc(m.metric)} | ${esc(m.baseline)} | ${esc(m.target)} |`), "",
     "## Requirements", "",
     ...e.requirementIds.map((id) => `- **${id}** (${prio(byId.get(id)?.priority ?? "")}): ${byId.get(id)?.statement ?? ""}`), "",
+    ...decisionsMarkdown(answers, "## Decisions"),
     "## Risks", "", list(e.risks), "",
     "## Dependencies", "", list(e.dependencies), "",
     `_Enhanced by AgenticRig for ${key}. Full requirements: docs/agenticrig/${key}/requirements.md._`,
@@ -65,7 +70,7 @@ export function storyMarkdown(epicKey: string, s: Story, keys: Record<string, st
   return lines.join("\n");
 }
 
-export function storiesMarkdown(key: string, out: StoriesOutput, reqs: Requirement[], keys: Record<string, string> = {}): string {
+export function storiesMarkdown(key: string, out: StoriesOutput, reqs: Requirement[], keys: Record<string, string> = {}, answers: GateAnswer[] = []): string {
   const cov = coverage(reqs, out.stories);
   const total = out.stories.reduce((n, s) => n + s.estimate, 0);
   return [
@@ -76,6 +81,7 @@ export function storiesMarkdown(key: string, out: StoriesOutput, reqs: Requireme
     "## Requirement coverage", "",
     "| Requirement | Priority | Stories |", "| --- | --- | --- |",
     ...reqs.map((r) => `| ${r.id} | ${prio(r.priority)} | ${cov.get(r.id)?.join(", ") || "not covered"} |`), "",
+    ...decisionsMarkdown(answers, "## Decisions the stories follow"),
     ...out.stories.flatMap((s) => [`## ${s.id}: ${s.title}`, "", storyMarkdown(key, s, keys), ""]),
   ].join("\n");
 }

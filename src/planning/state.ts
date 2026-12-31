@@ -1,3 +1,4 @@
+import type { GateAnswer } from "../gates/answers.js";
 import type { RunMode } from "../orchestrator/mode.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +24,8 @@ export interface PlanState {
   requestedBy: string;
   /** Fixed at plan start: a live plan never resumes dry-run output, nor the other way round (start over instead). */
   mode?: RunMode;
+  /** Open questions answered at gates: shown to later stages and written into the documents and Jira. */
+  answers?: GateAnswer[];
   status: PlanStatus;
   reason?: string;
   tier: RiskTier;

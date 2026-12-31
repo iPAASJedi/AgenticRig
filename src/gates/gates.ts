@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { GateQuestion } from "./answers.js";
 import { createInterface } from "node:readline/promises";
 import type { GateId, RiskTier } from "../config/schema.js";
 
@@ -12,6 +13,8 @@ export interface GateRequest {
   evidence: string[];
   /** Set for dry runs: the approver is looking at placeholder content from the offline agent. */
   dryRun?: boolean;
+  /** Open questions the approver can answer with the decision. */
+  questions?: GateQuestion[];
 }
 
 export interface GateDecision {
@@ -19,6 +22,8 @@ export interface GateDecision {
   by?: string;
   at?: string;
   comment?: string;
+  /** Answers to the gate's open questions (ids from the request's questions). */
+  answers?: { id: string; answer: string }[];
 }
 
 export interface GateService {
@@ -54,9 +59,20 @@ export class FileGate implements GateService {
   }
 
   /** Record a human decision. Separation of duties is enforced by the caller's identity check. */
-  static decide(runDir: string, gate: GateId, d: Required<Pick<GateDecision, "status" | "by">> & { comment?: string }): void {
+  static decide(runDir: string, gate: GateId, d: Required<Pick<GateDecision, "status" | "by">> & { comment?: string; answers?: { id: string; answer: string }[] }): void {
     mkdirSync(join(runDir, "gates"), { recursive: true });
-    writeFileSync(gateFile(runDir, gate), JSON.stringify({ ...d, at: new Date().toISOString() }, null, 2));
+    // Keep the request beside the decision, so the run can match answers to the questions asked.
+    const path = gateFile(runDir, gate);
+    let request: GateRequest | undefined;
+    try { request = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { request?: GateRequest }).request : undefined; } catch { request = undefined; }
+    writeFileSync(path, JSON.stringify({ ...d, ...(d.answers?.length ? {} : { answers: undefined }), at: new Date().toISOString(), ...(request ? { request } : {}) }, null, 2));
+  }
+
+  /** The pending request for a gate, if any (questions, summary, evidence). */
+  static pendingRequest(runDir: string, gate: GateId): GateRequest | undefined {
+    const path = gateFile(runDir, gate);
+    if (!existsSync(path)) return undefined;
+    try { const d = JSON.parse(readFileSync(path, "utf8")) as { status?: string; request?: GateRequest }; return d.status === "pending" ? d.request : undefined; } catch { return undefined; }
   }
 }
 
@@ -70,9 +86,16 @@ export class InteractiveGate implements GateService {
       console.log(`\n=== Gate: ${r.gate} for ${r.issueKey} (risk ${r.tier}) ===\n${r.summary}\nEvidence:\n${r.evidence.map((e) => `  - ${e}`).join("\n")}`);
       const a = (await rl.question("Approve? [y]es / [n]o / [l]ater: ")).trim().toLowerCase();
       const at = new Date().toISOString();
-      if (a.startsWith("y")) return { status: "approved", by: this.approver, at };
-      if (a.startsWith("n")) return { status: "rejected", by: this.approver, at, comment: (await rl.question("What should change? ")).trim() };
-      return { status: "pending" };
+      if (!a.startsWith("y") && !a.startsWith("n")) return { status: "pending" };
+      // Open questions: answer any you can (Enter skips one).
+      const answers: { id: string; answer: string }[] = [];
+      for (const q of r.questions ?? []) {
+        const ans = (await rl.question(`${q.id} ${q.text}\n  Answer (Enter to skip): `)).trim();
+        if (ans) answers.push({ id: q.id, answer: ans });
+      }
+      const extra = answers.length ? { answers } : {};
+      if (a.startsWith("y")) return { status: "approved", by: this.approver, at, ...extra };
+      return { status: "rejected", by: this.approver, at, comment: (await rl.question("What should change? ")).trim(), ...extra };
     } finally {
       rl.close();
     }
